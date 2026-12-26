@@ -511,16 +511,56 @@ export class ReportsService {
    */
   async getGlobalFeed(): Promise<MergedFeedCard[]> {
     const now = new Date();
-    const [allStations, liveStatuses] = await Promise.all([
+    const [allStations, liveStatuses, activeCrowdGroups] = await Promise.all([
       this.prisma.station.findMany(),
       this.prisma.stationLiveStatus.findMany({
         include: {
           station: true,
         },
       }),
+      this.prisma.disruptionReport.groupBy({
+        by: ['stationId', 'subCategory'],
+        where: {
+          category: ReportCategory.CROWD,
+          status: ReportStatus.ACTIVE,
+          isResolution: false,
+          expiresAt: { gt: now },
+        },
+        _count: { _all: true },
+        _max: { updatedAt: true },
+      }),
     ]);
 
-    return this.eventMergingService.synthesizeFeed(allStations, liveStatuses, now);
+    const rollingCrowdByStation = new Map<string, Record<string, any>>();
+    for (const group of activeCrowdGroups) {
+      const current = rollingCrowdByStation.get(group.stationId) || {
+        low: 0,
+        medium: 0,
+        high: 0,
+        very_high: 0,
+        updatedAt: null as string | null,
+      };
+      const bucket = getCrowdBucket(group.subCategory);
+      current[bucket] += group._count._all;
+      const maxDate = group._max?.updatedAt
+        ? new Date(group._max.updatedAt).toISOString()
+        : null;
+      if (maxDate && (!current.updatedAt || maxDate > current.updatedAt)) {
+        current.updatedAt = maxDate;
+      }
+      rollingCrowdByStation.set(group.stationId, current);
+    }
+
+    const effectiveLiveStatuses = liveStatuses.map((ls) => ({
+      ...ls,
+      crowdState: rollingCrowdByStation.get(ls.stationId) || {},
+    }));
+
+    return this.eventMergingService.synthesizeFeed(
+      allStations,
+      effectiveLiveStatuses,
+      now,
+    );
   }
 
   /**

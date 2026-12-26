@@ -58,6 +58,7 @@ describe('StationsService', () => {
       findFirst: vi.fn(),
       findMany: vi.fn(),
       create: vi.fn(),
+      groupBy: vi.fn().mockResolvedValue([]),
     },
     user: {
       update: vi.fn().mockResolvedValue({}),
@@ -277,14 +278,64 @@ describe('StationsService', () => {
         },
       });
 
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([
+        { subCategory: 'LOW', _count: { _all: 2 }, _max: { updatedAt: now } },
+        { subCategory: 'NORMAL', _count: { _all: 8 }, _max: { updatedAt: now } },
+      ]);
+
       const result = await service.getStationStatus('manggarai-1');
       expect(result.station.name).toBe('Stasiun Manggarai');
       expect(result.crowd.currentCrowdLevel).toBe('NORMAL');
+      expect(result.crowd.totalVotes).toBe(10);
       expect(result.crowd.isCrowdOverflow).toBe(false);
       expect(result.delays['krl-bogor:station-bogor']).toBeDefined();
       expect(result.delays['krl-bogor:station-depok']).toBeUndefined();
       expect(result.facilities['ESCALATOR']).toBeDefined();
       expect(result.facilities['LIFT']).toBeUndefined();
+    });
+
+    it('should count only non-expired CROWD votes on a rolling window', async () => {
+      const latestVoteAt = new Date('2026-12-26T15:00:00.000Z');
+      mockPrismaService.station.findUnique.mockResolvedValue({
+        ...mockStations[0],
+        validDestinations: [],
+        liveStatus: {
+          stationId: 'manggarai-1',
+          // Cached JSON still shows 2 votes (from 2:50pm + 3:00pm)
+          crowdState: {
+            low: 0,
+            medium: 0,
+            high: 2,
+            very_high: 0,
+            updatedAt: latestVoteAt.toISOString(),
+          },
+          delayState: {},
+          facilityState: {},
+          disruptionState: {},
+          updatedAt: latestVoteAt,
+        },
+      });
+      // At 3:10pm only the 3:00pm vote has expiresAt > now
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([
+        { subCategory: 'HIGH', _count: { _all: 1 }, _max: { updatedAt: latestVoteAt } },
+      ]);
+
+      const result = await service.getStationStatus('manggarai-1');
+      expect(result.crowd.totalVotes).toBe(1);
+      expect(result.crowd.breakdown.high).toBe(1);
+      // 1/1 HIGH vote hits the existing >= 80% overflow rule -> VERY_HIGH
+      expect(result.crowd.isCrowdOverflow).toBe(true);
+      expect(result.crowd.currentCrowdLevel).toBe('VERY_HIGH');
+      expect(result.crowd.updatedAt).toBe(latestVoteAt.toISOString());
+
+      const groupByArgs = mockPrismaService.disruptionReport.groupBy.mock.calls[0][0];
+      expect(groupByArgs.where).toMatchObject({
+        stationId: 'manggarai-1',
+        category: 'CROWD',
+        status: 'ACTIVE',
+        isResolution: false,
+        expiresAt: { gt: expect.any(Date) },
+      });
     });
 
     it('should zero out crowdState if updatedAt is older than 15 minutes', async () => {
@@ -309,6 +360,7 @@ describe('StationsService', () => {
         },
       });
 
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([]);
       const result = await service.getStationStatus('manggarai-1');
       expect(result.crowd.breakdown.low).toBe(0);
       expect(result.crowd.breakdown.medium).toBe(0);
@@ -333,6 +385,7 @@ describe('StationsService', () => {
         },
       });
 
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([]);
       const result = await service.getStationStatus('manggarai-1');
       expect(result.crowd.totalVotes).toBe(0);
       expect(result.crowd.updatedAt).toBeNull();

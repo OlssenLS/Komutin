@@ -57,6 +57,7 @@ describe('ReportsService', () => {
       findMany: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
+      groupBy: vi.fn().mockResolvedValue([]),
     },
     user: {
       update: vi.fn().mockResolvedValue({}),
@@ -449,6 +450,40 @@ describe('ReportsService', () => {
         isSkippedOrClosed: true,
         reportCount: 5,
       });
+    });
+
+    it('should use rolling non-expired CROWD votes instead of stale crowdState in global feed', async () => {
+      const now = new Date();
+      const futureDate = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+      mockPrismaService.stationLiveStatus.findMany.mockResolvedValue([
+        {
+          stationId: 'station-manggarai',
+          station: mockStation,
+          updatedAt: now,
+          // Stale cached high vote (would falsely show crowdImpact if read directly)
+          crowdState: { high: 2, updatedAt: now.toISOString() },
+          disruptionState: {
+            FLOOD_WEATHER: {
+              status: 'ACTIVE',
+              reportCount: 5,
+              expiresAt: futureDate,
+            },
+          },
+        },
+      ]);
+      // Rolling window query has only 1 active LOW vote
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          subCategory: ReportSubCategory.LOW,
+          _count: { _all: 1 },
+          _max: { updatedAt: now },
+        },
+      ]);
+
+      const feed = await service.getGlobalFeed();
+      expect(feed.length).toBe(1);
+      expect(feed[0].crowdImpact).toBeNull();
     });
   });
 

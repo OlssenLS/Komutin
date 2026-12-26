@@ -202,26 +202,40 @@ export class StationsService {
   }
 
   /**
-   * GET /stations/:id/status
-   * Clean O(1) Read Endpoint:
+   * GET /stations/:id
+   * Clean O(1) Read Endpoint with rolling-window CROWD vote expiry:
    * 1. Fetches Station (including validDestinations) + StationLiveStatus.
-   * 2. Filters out expired delayState and disruptionState (expiresAt <= now).
-   * 3. Zeroes out crowdState if updatedAt is older than 15 minutes.
+   * 2. Aggregates active CROWD votes directly from DisruptionReport where expiresAt > now
+   *    so individual votes expire independently on a sliding window.
+   * 3. Filters out expired delayState, facilityState (7d), and disruptionState (2h).
    * 4. Standardizes topNotes: string[] across all active states.
    */
   async getStationStatus(stationId: string) {
-    const station = await this.prisma.station.findUnique({
-      where: { id: stationId },
-      include: {
-        liveStatus: true,
-      },
-    });
+    const now = new Date();
+    const [station, activeCrowdGroups] = await Promise.all([
+      this.prisma.station.findUnique({
+        where: { id: stationId },
+        include: {
+          liveStatus: true,
+        },
+      }),
+      this.prisma.disruptionReport.groupBy({
+        by: ['subCategory'],
+        where: {
+          stationId,
+          category: ReportCategory.CROWD,
+          status: ReportStatus.ACTIVE,
+          isResolution: false,
+          expiresAt: { gt: now },
+        },
+        _count: { _all: true },
+        _max: { updatedAt: true },
+      }),
+    ]);
 
     if (!station) {
       throw new NotFoundException(`Station with ID "${stationId}" was not found`);
     }
-
-    const now = new Date();
 
     // 1. Delays filter: expiresAt > now with standardized topNotes
     const rawDelays = (station.liveStatus?.delayState as Record<string, any>) || {};
@@ -257,7 +271,7 @@ export class StationsService {
       }
     }
 
-    // 3. Facilities filter: active within 2h TTL with standardized topNotes
+    // 3. Facilities filter: active within 7d TTL with standardized topNotes
     const rawFacilities = (station.liveStatus?.facilityState as Record<string, any>) || {};
     const facilities: Record<string, any> = {};
     for (const [key, val] of Object.entries(rawFacilities)) {
@@ -274,30 +288,33 @@ export class StationsService {
       }
     }
 
-    // 4. Crowd computation with 15-minute freshness decay
+    // 4. Crowd computation using per-vote rolling window (expiresAt > now)
     const rawCrowd = (station.liveStatus?.crowdState as Record<string, any>) || {};
-    const crowdUpdatedAt = rawCrowd.updatedAt ? new Date(rawCrowd.updatedAt) : null;
-    const isCrowdExpired =
-      !crowdUpdatedAt || now.getTime() - crowdUpdatedAt.getTime() > 15 * 60 * 1000;
 
     let low = 0;
     let medium = 0;
     let high = 0;
     let veryHigh = 0;
+    let latestActiveVoteAt: Date | null = null;
 
-    if (!isCrowdExpired) {
-      low = Number(rawCrowd.low) || 0;
-      medium = Number(rawCrowd.medium ?? rawCrowd.normal) || 0;
-      high = Number(rawCrowd.high) || 0;
-      veryHigh =
-        Number(rawCrowd.very_high ?? rawCrowd.veryHigh ?? rawCrowd.crowdOverflow) || 0;
+    for (const group of activeCrowdGroups) {
+      const count = group._count._all;
+      if (group.subCategory === ReportSubCategory.LOW) low += count;
+      else if (group.subCategory === ReportSubCategory.NORMAL) medium += count;
+      else if (group.subCategory === ReportSubCategory.HIGH) high += count;
+      else if (group.subCategory === ReportSubCategory.VERY_HIGH) veryHigh += count;
+
+      const maxDate = group._max?.updatedAt ? new Date(group._max.updatedAt) : null;
+      if (maxDate && (!latestActiveVoteAt || maxDate > latestActiveVoteAt)) {
+        latestActiveVoteAt = maxDate;
+      }
     }
 
     const totalVotes = low + medium + high + veryHigh;
     const isCrowdOverflow = totalVotes > 0 && (high + veryHigh) / totalVotes >= 0.8;
 
     let currentCrowdLevel: ReportSubCategory = ReportSubCategory.NORMAL;
-    if (!isCrowdExpired && totalVotes > 0) {
+    if (totalVotes > 0) {
       if (veryHigh > 0 && veryHigh >= high && veryHigh >= medium && veryHigh >= low) {
         currentCrowdLevel = ReportSubCategory.VERY_HIGH;
       } else if (high > medium && high > low) {
@@ -323,7 +340,9 @@ export class StationsService {
         very_high: veryHigh,
       },
       totalVotes,
-      updatedAt: isCrowdExpired ? (rawCrowd.updatedAt ?? null) : rawCrowd.updatedAt,
+      updatedAt: latestActiveVoteAt
+        ? latestActiveVoteAt.toISOString()
+        : (rawCrowd.updatedAt ?? null),
     };
 
     return {

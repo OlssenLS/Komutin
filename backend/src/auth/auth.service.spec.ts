@@ -17,25 +17,28 @@ describe('AuthService', () => {
     },
   };
 
+  const defaultConfigGet = (key: string) => {
+    switch (key) {
+      case 'JWT_ACCESS_SECRET':
+        return 'test_access_secret_123';
+      case 'JWT_ACCESS_EXPIRES_IN':
+        return '15m';
+      case 'JWT_REFRESH_SECRET':
+        return 'test_refresh_secret_123';
+      case 'JWT_REFRESH_EXPIRES_IN':
+        return '7d';
+      default:
+        return null;
+    }
+  };
+
   const mockConfigService = {
-    get: vi.fn((key: string) => {
-      switch (key) {
-        case 'JWT_ACCESS_SECRET':
-          return 'test_access_secret_123';
-        case 'JWT_ACCESS_EXPIRES_IN':
-          return '15m';
-        case 'JWT_REFRESH_SECRET':
-          return 'test_refresh_secret_123';
-        case 'JWT_REFRESH_EXPIRES_IN':
-          return '7d';
-        default:
-          return null;
-      }
-    }),
+    get: vi.fn(defaultConfigGet),
   };
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    mockConfigService.get.mockImplementation(defaultConfigGet);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -329,6 +332,40 @@ describe('AuthService', () => {
           name: 'No Secret',
         }),
       ).rejects.toThrow('Missing required environment variable: JWT_ACCESS_SECRET');
+    });
+  });
+
+  describe('database error propagation (no in-memory fallback)', () => {
+    it('should propagate Prisma create errors during signup', async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue(null);
+      mockPrismaService.user.create.mockRejectedValueOnce(
+        new Error('Database connection lost'),
+      );
+
+      await expect(
+        authService.signup({
+          email: 'dberr@komutin.id',
+          username: 'dberruser',
+          password: 'password123',
+          name: 'DB Error',
+        }),
+      ).rejects.toThrow('Database connection lost');
+    });
+
+    it('should propagate Prisma lookup errors during signup instead of treating user as missing', async () => {
+      mockPrismaService.user.findUnique.mockRejectedValueOnce(
+        new Error('Connection refused'),
+      );
+
+      await expect(
+        authService.signup({
+          email: 'lookup@komutin.id',
+          username: 'lookupuser',
+          password: 'password123',
+          name: 'Lookup Error',
+        }),
+      ).rejects.toThrow('Connection refused');
+      expect(mockPrismaService.user.create).not.toHaveBeenCalled();
     });
   });
 });

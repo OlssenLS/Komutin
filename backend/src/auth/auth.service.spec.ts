@@ -301,4 +301,34 @@ describe('AuthService', () => {
       );
     });
   });
+
+  describe('missing JWT secrets', () => {
+    it('should throw instead of falling back to hardcoded secrets', async () => {
+      mockConfigService.get.mockImplementation(() => undefined);
+      mockPrismaService.user.findUnique.mockResolvedValue(null);
+      mockPrismaService.user.create.mockResolvedValue({
+        id: 'user-uuid-2',
+        email: 'nosecret@komutin.id',
+        username: 'nosecret',
+        password: '$2b$10$hashedpasswordstring',
+        name: 'No Secret',
+        avatarUrl: null,
+        points: 0,
+        level: 1,
+        role: 'COMMUTER',
+        hashedRefreshToken: null,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      });
+
+      await expect(
+        authService.signup({
+          email: 'nosecret@komutin.id',
+          username: 'nosecret',
+          password: 'password123',
+          name: 'No Secret',
+        }),
+      ).rejects.toThrow('Missing required environment variable: JWT_ACCESS_SECRET');
+    });
+  });
 });

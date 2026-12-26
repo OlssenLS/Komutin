@@ -10,6 +10,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { getRequiredJwtSecret } from './jwt-secret.util.js';
 import { SignupDto } from './dto/signup.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import {
@@ -158,12 +159,10 @@ export class AuthService {
     username: string,
     role: string,
   ): Promise<AuthTokenResponse> {
-    const accessSecret =
-      this.configService.get<string>('JWT_ACCESS_SECRET') || 'komuter_access_secret_key';
+    const accessSecret = getRequiredJwtSecret(this.configService, 'JWT_ACCESS_SECRET');
     const accessExpiresIn =
       this.configService.get<string>('JWT_ACCESS_EXPIRES_IN') || '15m';
-    const refreshSecret =
-      this.configService.get<string>('JWT_REFRESH_SECRET') || 'komuter_refresh_secret_key';
+    const refreshSecret = getRequiredJwtSecret(this.configService, 'JWT_REFRESH_SECRET');
     const refreshExpiresIn =
       this.configService.get<string>('JWT_REFRESH_EXPIRES_IN') || '7d';
 

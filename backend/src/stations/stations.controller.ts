@@ -14,6 +14,9 @@ import { NearbyStationsDto } from './dto/nearby-stations.dto.js';
 import { CreateStationDto } from './dto/create-station.dto.js';
 import { ResolveIssueDto } from './dto/resolve-issue.dto.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { Role } from '@prisma/client';
 
 interface AuthenticatedRequest {
   user: {
@@ -72,6 +75,8 @@ export class StationsController {
     return this.stationsService.findReports(id);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
   @Post()
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateStationDto) {

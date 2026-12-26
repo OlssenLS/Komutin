@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StationsService } from '../stations/stations.service.js';
+import { lockStationLiveStatus } from '../stations/station-live-status.lock.js';
 import { EventMergingService, MergedFeedCard, FeedCardType } from './event-merging.service.js';
 import {
   CreateReportDto,
@@ -24,9 +25,11 @@ export type { MergedFeedCard, FeedCardType };
 const TTL_MAP: Record<ReportCategory, number> = {
   [ReportCategory.CROWD]: 15 * 60 * 1000,
   [ReportCategory.DELAY]: 45 * 60 * 1000,
-  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000,
+  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000, // Per-user anti-spam cooldown
   [ReportCategory.DISRUPTION]: 2 * 60 * 60 * 1000,
 };
+
+const FACILITY_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day state expiry
 
 function getCrowdBucket(
   subCategory: ReportSubCategory,
@@ -226,11 +229,19 @@ export class ReportsService {
     }
 
     const now = new Date();
-    const ttlMs = TTL_MAP[dto.category];
-    const windowStart = new Date(now.getTime() - ttlMs);
-    const expiresAt = new Date(now.getTime() + ttlMs);
+    const cooldownMs = TTL_MAP[dto.category];
+    const stateTtlMs =
+      dto.category === ReportCategory.FACILITY
+        ? FACILITY_STATE_TTL_MS
+        : cooldownMs;
+    const windowStart = new Date(now.getTime() - cooldownMs);
+    const expiresAt = new Date(now.getTime() + stateTtlMs);
 
     return this.prisma.$transaction(async (tx) => {
+      // Lock the station's materialized status row first so concurrent reports,
+      // crowd vote shifts, and resolutions are serialized per station.
+      const liveStatus = await lockStationLiveStatus(tx, dto.stationId, true);
+
       // 4. Idempotency & Anti-Spam check
       const whereClause: any = {
         userId,
@@ -270,10 +281,6 @@ export class ReportsService {
               userLongitude: dto.userLongitude,
               expiresAt,
             },
-          });
-
-          const liveStatus = await tx.stationLiveStatus.findUnique({
-            where: { stationId: dto.stationId },
           });
 
           const crowdState = (liveStatus?.crowdState as Record<string, any>) || {
@@ -341,11 +348,7 @@ export class ReportsService {
         },
       });
 
-      // 6. Materialize into StationLiveStatus with standardized topNotes[]
-      const liveStatus = await tx.stationLiveStatus.findUnique({
-        where: { stationId: dto.stationId },
-      });
-
+      // 6. Materialize into StationLiveStatus with standardized topNotes[] (using locked row)
       const crowdState = (liveStatus?.crowdState as Record<string, any>) || {
         low: 0,
         medium: 0,
@@ -391,15 +394,28 @@ export class ReportsService {
         delayState[delayKey] = currentDelay;
       } else if (dto.category === ReportCategory.FACILITY) {
         const facilityKey = dto.subCategory;
-        const currentFacility = facilityState[facilityKey] || {
-          subCategory: dto.subCategory,
-          reportCount: 0,
-          resolvedCount: 0,
-          status: 'PENDING_QUORUM',
-          topNote: null,
-          topNotes: [],
-          lastReportedAt: now.toISOString(),
-        };
+        const existingFacility = facilityState[facilityKey];
+        const isExistingActive =
+          existingFacility &&
+          (existingFacility.expiresAt
+            ? new Date(existingFacility.expiresAt) > now
+            : existingFacility.lastReportedAt
+              ? now.getTime() - new Date(existingFacility.lastReportedAt).getTime() <=
+                FACILITY_STATE_TTL_MS
+              : false);
+
+        const currentFacility = isExistingActive
+          ? existingFacility
+          : {
+              subCategory: dto.subCategory,
+              reportCount: 0,
+              resolvedCount: 0,
+              status: 'PENDING_QUORUM',
+              topNote: null,
+              topNotes: [],
+              lastReportedAt: now.toISOString(),
+              expiresAt: expiresAt.toISOString(),
+            };
 
         currentFacility.reportCount = (Number(currentFacility.reportCount) || 0) + 1;
         currentFacility.status =
@@ -409,6 +425,7 @@ export class ReportsService {
         currentFacility.topNotes = addTopNote(currentFacility.topNotes, dto.note);
         currentFacility.topNote = currentFacility.topNotes[0] || null;
         currentFacility.lastReportedAt = now.toISOString();
+        currentFacility.expiresAt = expiresAt.toISOString();
         facilityState[facilityKey] = currentFacility;
       } else if (dto.category === ReportCategory.DISRUPTION) {
         const disruptionKey = dto.subCategory;
@@ -494,22 +511,63 @@ export class ReportsService {
    */
   async getGlobalFeed(): Promise<MergedFeedCard[]> {
     const now = new Date();
-    const [allStations, liveStatuses] = await Promise.all([
+    const [allStations, liveStatuses, activeCrowdGroups] = await Promise.all([
       this.prisma.station.findMany(),
       this.prisma.stationLiveStatus.findMany({
         include: {
           station: true,
         },
       }),
+      this.prisma.disruptionReport.groupBy({
+        by: ['stationId', 'subCategory'],
+        where: {
+          category: ReportCategory.CROWD,
+          status: ReportStatus.ACTIVE,
+          isResolution: false,
+          expiresAt: { gt: now },
+        },
+        _count: { _all: true },
+        _max: { updatedAt: true },
+      }),
     ]);
 
-    return this.eventMergingService.synthesizeFeed(allStations, liveStatuses, now);
+    const rollingCrowdByStation = new Map<string, Record<string, any>>();
+    for (const group of activeCrowdGroups) {
+      const current = rollingCrowdByStation.get(group.stationId) || {
+        low: 0,
+        medium: 0,
+        high: 0,
+        very_high: 0,
+        updatedAt: null as string | null,
+      };
+      const bucket = getCrowdBucket(group.subCategory);
+      current[bucket] += group._count._all;
+      const maxDate = group._max?.updatedAt
+        ? new Date(group._max.updatedAt).toISOString()
+        : null;
+      if (maxDate && (!current.updatedAt || maxDate > current.updatedAt)) {
+        current.updatedAt = maxDate;
+      }
+      rollingCrowdByStation.set(group.stationId, current);
+    }
+
+    const effectiveLiveStatuses = liveStatuses.map((ls) => ({
+      ...ls,
+      crowdState: rollingCrowdByStation.get(ls.stationId) || {},
+    }));
+
+    return this.eventMergingService.synthesizeFeed(
+      allStations,
+      effectiveLiveStatuses,
+      now,
+    );
   }
 
   /**
    * GET /report
+   * Public read: omits userId, userLatitude, and userLongitude.
    */
-  async findAll(query?: QueryReportDto): Promise<DisruptionReport[]> {
+  async findAll(query?: QueryReportDto) {
     const where: any = {};
     if (query?.stationId) where.stationId = query.stationId;
     if (query?.category) where.category = query.category;
@@ -517,7 +575,20 @@ export class ReportsService {
 
     return this.prisma.disruptionReport.findMany({
       where,
-      include: {
+      select: {
+        id: true,
+        category: true,
+        subCategory: true,
+        note: true,
+        stationId: true,
+        lineId: true,
+        destinationStationId: true,
+        isSkippedOrClosed: true,
+        isResolution: true,
+        status: true,
+        expiresAt: true,
+        createdAt: true,
+        updatedAt: true,
         station: true,
       },
       orderBy: { createdAt: 'desc' },
@@ -528,11 +599,25 @@ export class ReportsService {
 
   /**
    * GET /report/:id
+   * Public read: omits userId, userLatitude, and userLongitude.
    */
-  async findById(id: string): Promise<DisruptionReport> {
+  async findById(id: string) {
     const report = await this.prisma.disruptionReport.findUnique({
       where: { id },
-      include: {
+      select: {
+        id: true,
+        category: true,
+        subCategory: true,
+        note: true,
+        stationId: true,
+        lineId: true,
+        destinationStationId: true,
+        isSkippedOrClosed: true,
+        isResolution: true,
+        status: true,
+        expiresAt: true,
+        createdAt: true,
+        updatedAt: true,
         station: true,
       },
     });

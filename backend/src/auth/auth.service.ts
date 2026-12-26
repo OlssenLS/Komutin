@@ -4,12 +4,12 @@ import {
   UnauthorizedException,
   ForbiddenException,
   BadRequestException,
-  Logger,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { getRequiredJwtSecret } from './jwt-secret.util.js';
 import { SignupDto } from './dto/signup.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import {
@@ -19,26 +19,8 @@ import {
   UserDto,
 } from './dto/auth-response.dto.js';
 
-interface InMemoryUser {
-  id: string;
-  email: string;
-  username: string;
-  password: string;
-  name: string;
-  avatarUrl: string | null;
-  points: number;
-  level: number;
-  role: 'COMMUTER' | 'ADMIN';
-  hashedRefreshToken: string | null;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
 @Injectable()
 export class AuthService {
-  private readonly logger = new Logger(AuthService.name);
-  private inMemoryFallbackUsers = new Map<string, InMemoryUser>();
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
@@ -158,12 +140,10 @@ export class AuthService {
     username: string,
     role: string,
   ): Promise<AuthTokenResponse> {
-    const accessSecret =
-      this.configService.get<string>('JWT_ACCESS_SECRET') || 'komuter_access_secret_key';
+    const accessSecret = getRequiredJwtSecret(this.configService, 'JWT_ACCESS_SECRET');
     const accessExpiresIn =
       this.configService.get<string>('JWT_ACCESS_EXPIRES_IN') || '15m';
-    const refreshSecret =
-      this.configService.get<string>('JWT_REFRESH_SECRET') || 'komuter_refresh_secret_key';
+    const refreshSecret = getRequiredJwtSecret(this.configService, 'JWT_REFRESH_SECRET');
     const refreshExpiresIn =
       this.configService.get<string>('JWT_REFRESH_EXPIRES_IN') || '7d';
 
@@ -190,67 +170,29 @@ export class AuthService {
 
   private async updateRefreshToken(userId: string, refreshToken: string): Promise<void> {
     const hashedRefreshToken = await bcrypt.hash(refreshToken, 10);
-    try {
-      await this.prisma.user.update({
-        where: { id: userId },
-        data: { hashedRefreshToken },
-      });
-    } catch {
-      const memoryUser = this.inMemoryFallbackUsers.get(userId);
-      if (memoryUser) {
-        memoryUser.hashedRefreshToken = hashedRefreshToken;
-      }
-    }
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { hashedRefreshToken },
+    });
   }
 
   private async clearRefreshToken(userId: string): Promise<void> {
-    try {
-      await this.prisma.user.update({
-        where: { id: userId },
-        data: { hashedRefreshToken: null },
-      });
-    } catch {
-      const memoryUser = this.inMemoryFallbackUsers.get(userId);
-      if (memoryUser) {
-        memoryUser.hashedRefreshToken = null;
-      }
-    }
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { hashedRefreshToken: null },
+    });
   }
 
   private async findUserByEmail(email: string): Promise<any | null> {
-    try {
-      const user = await this.prisma.user.findUnique({
-        where: { email },
-      });
-      if (user) return user;
-    } catch {
-      // Fallback if Postgres table not reachable
-    }
-
-    for (const u of this.inMemoryFallbackUsers.values()) {
-      if (u.email.toLowerCase() === email.toLowerCase()) {
-        return u;
-      }
-    }
-    return null;
+    return this.prisma.user.findUnique({
+      where: { email },
+    });
   }
 
   private async findUserByUsername(username: string): Promise<any | null> {
-    try {
-      const user = await this.prisma.user.findUnique({
-        where: { username },
-      });
-      if (user) return user;
-    } catch {
-      // Fallback if Postgres table not reachable
-    }
-
-    for (const u of this.inMemoryFallbackUsers.values()) {
-      if (u.username.toLowerCase() === username.toLowerCase()) {
-        return u;
-      }
-    }
-    return null;
+    return this.prisma.user.findUnique({
+      where: { username },
+    });
   }
 
   private async findUserByIdentifier(identifier: string): Promise<any | null> {
@@ -266,16 +208,9 @@ export class AuthService {
   }
 
   private async findUserById(id: string): Promise<any | null> {
-    try {
-      const user = await this.prisma.user.findUnique({
-        where: { id },
-      });
-      if (user) return user;
-    } catch {
-      // Fallback if Postgres table not reachable
-    }
-
-    return this.inMemoryFallbackUsers.get(id) || null;
+    return this.prisma.user.findUnique({
+      where: { id },
+    });
   }
 
   private async createUser(data: {
@@ -285,34 +220,14 @@ export class AuthService {
     name: string;
     avatarUrl?: string;
   }): Promise<any> {
-    try {
-      return await this.prisma.user.create({
-        data: {
-          email: data.email,
-          username: data.username,
-          password: data.password,
-          name: data.name,
-          avatarUrl: data.avatarUrl,
-        },
-      });
-    } catch (err: any) {
-      this.logger.warn(`Prisma create user deferred to fallback memory store: ${err.message}`);
-      const fallbackUser: InMemoryUser = {
-        id: 'usr_' + Math.random().toString(36).substring(2, 11),
+    return this.prisma.user.create({
+      data: {
         email: data.email,
         username: data.username,
         password: data.password,
         name: data.name,
-        avatarUrl: data.avatarUrl ?? null,
-        points: 0,
-        level: 1,
-        role: 'COMMUTER',
-        hashedRefreshToken: null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      this.inMemoryFallbackUsers.set(fallbackUser.id, fallbackUser);
-      return fallbackUser;
-    }
+        avatarUrl: data.avatarUrl,
+      },
+    });
   }
 }

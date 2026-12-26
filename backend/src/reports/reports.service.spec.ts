@@ -57,6 +57,7 @@ describe('ReportsService', () => {
       findMany: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
+      groupBy: vi.fn().mockResolvedValue([]),
     },
     user: {
       update: vi.fn().mockResolvedValue({}),
@@ -74,6 +75,16 @@ describe('ReportsService', () => {
     vi.clearAllMocks();
 
     mockTx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {},
+          facilityState: {},
+          disruptionState: {},
+        },
+      ]),
       disruptionReport: {
         findFirst: vi.fn(),
         create: vi.fn().mockResolvedValue(mockReport),
@@ -252,10 +263,15 @@ describe('ReportsService', () => {
         subCategory: ReportSubCategory.LOW,
       };
       mockTx.disruptionReport.findFirst.mockResolvedValue(existingCrowdReport);
-      mockTx.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'station-manggarai',
-        crowdState: { low: 1, medium: 0, high: 0, very_high: 0 },
-      });
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: { low: 1, medium: 0, high: 0, very_high: 0 },
+          delayState: {},
+          facilityState: {},
+          disruptionState: {},
+        },
+      ]);
 
       const result = await service.createReport('user-456', {
         stationId: 'station-manggarai',
@@ -281,12 +297,21 @@ describe('ReportsService', () => {
 
     it('should flip FACILITY to BROKEN when reportCount reaches 3', async () => {
       mockTx.disruptionReport.findFirst.mockResolvedValue(null);
-      mockTx.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'station-manggarai',
-        facilityState: {
-          ESCALATOR: { reportCount: 2, status: 'PENDING_QUORUM' },
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {},
+          facilityState: {
+            ESCALATOR: {
+              reportCount: 2,
+              status: 'PENDING_QUORUM',
+              lastReportedAt: new Date().toISOString(),
+            },
+          },
+          disruptionState: {},
         },
-      });
+      ]);
 
       await service.createReport('user-456', {
         stationId: 'station-manggarai',
@@ -304,11 +329,89 @@ describe('ReportsService', () => {
               ESCALATOR: expect.objectContaining({
                 reportCount: 3,
                 status: 'BROKEN',
+                expiresAt: expect.any(String),
               }),
             }),
           }),
         }),
       );
+    });
+
+    it('should reset stale expired FACILITY entry (>7 days) when a new report arrives while keeping 2h cooldown', async () => {
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+      const before = Date.now();
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {},
+          facilityState: {
+            ESCALATOR: {
+              reportCount: 2,
+              resolvedCount: 2,
+              status: 'PENDING_QUORUM',
+              topNotes: ['Old note'],
+              lastReportedAt: new Date(before - 8 * 24 * 60 * 60 * 1000).toISOString(),
+            },
+          },
+          disruptionState: {},
+        },
+      ]);
+
+      await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.FACILITY,
+        subCategory: ReportSubCategory.ESCALATOR,
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+        note: 'Mati lagi',
+      });
+
+      const findFirstWhere = mockTx.disruptionReport.findFirst.mock.calls[0][0].where;
+      const cooldownDiffMs = before - new Date(findFirstWhere.createdAt.gte).getTime();
+      expect(cooldownDiffMs).toBeGreaterThanOrEqual(2 * 60 * 60 * 1000 - 1000);
+      expect(cooldownDiffMs).toBeLessThanOrEqual(2 * 60 * 60 * 1000 + 5000);
+
+      const upsertedFacility =
+        mockTx.stationLiveStatus.upsert.mock.calls[0][0].update.facilityState.ESCALATOR;
+      const expiryDiffMs = new Date(upsertedFacility.expiresAt).getTime() - before;
+      expect(expiryDiffMs).toBeGreaterThanOrEqual(7 * 24 * 60 * 60 * 1000 - 1000);
+      expect(expiryDiffMs).toBeLessThanOrEqual(7 * 24 * 60 * 60 * 1000 + 5000);
+
+      expect(mockTx.stationLiveStatus.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            facilityState: expect.objectContaining({
+              ESCALATOR: expect.objectContaining({
+                reportCount: 1,
+                resolvedCount: 0,
+                status: 'PENDING_QUORUM',
+                topNotes: ['Mati lagi'],
+                expiresAt: expect.any(String),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should ensure row exists and acquire FOR UPDATE lock before reading/writing StationLiveStatus', async () => {
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+
+      await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.CROWD,
+        subCategory: ReportSubCategory.NORMAL,
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+      });
+
+      expect(mockTx.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(mockTx.$queryRaw).toHaveBeenCalledTimes(1);
+      const executeSql = mockTx.$executeRaw.mock.calls[0][0].join(' ');
+      const querySql = mockTx.$queryRaw.mock.calls[0][0].join(' ');
+      expect(executeSql).toContain('ON CONFLICT ("stationId") DO NOTHING');
+      expect(querySql).toContain('FOR UPDATE');
     });
   });
 
@@ -347,6 +450,69 @@ describe('ReportsService', () => {
         isSkippedOrClosed: true,
         reportCount: 5,
       });
+    });
+
+    it('should use rolling non-expired CROWD votes instead of stale crowdState in global feed', async () => {
+      const now = new Date();
+      const futureDate = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+      mockPrismaService.stationLiveStatus.findMany.mockResolvedValue([
+        {
+          stationId: 'station-manggarai',
+          station: mockStation,
+          updatedAt: now,
+          // Stale cached high vote (would falsely show crowdImpact if read directly)
+          crowdState: { high: 2, updatedAt: now.toISOString() },
+          disruptionState: {
+            FLOOD_WEATHER: {
+              status: 'ACTIVE',
+              reportCount: 5,
+              expiresAt: futureDate,
+            },
+          },
+        },
+      ]);
+      // Rolling window query has only 1 active LOW vote
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          subCategory: ReportSubCategory.LOW,
+          _count: { _all: 1 },
+          _max: { updatedAt: now },
+        },
+      ]);
+
+      const feed = await service.getGlobalFeed();
+      expect(feed.length).toBe(1);
+      expect(feed[0].crowdImpact).toBeNull();
+    });
+  });
+
+  describe('findAll & findById (public projection)', () => {
+    it('findAll should omit userId, userLatitude, and userLongitude from select', async () => {
+      mockPrismaService.disruptionReport.findMany.mockResolvedValue([]);
+
+      await service.findAll({ stationId: 'station-manggarai' });
+
+      const args = mockPrismaService.disruptionReport.findMany.mock.calls[0][0];
+      expect(args.select).toBeDefined();
+      expect(args.select).not.toHaveProperty('userId');
+      expect(args.select).not.toHaveProperty('userLatitude');
+      expect(args.select).not.toHaveProperty('userLongitude');
+    });
+
+    it('findById should omit userId, userLatitude, and userLongitude from select', async () => {
+      mockPrismaService.disruptionReport.findUnique.mockResolvedValue({
+        id: 'report-123',
+        stationId: 'station-manggarai',
+      });
+
+      await service.findById('report-123');
+
+      const args = mockPrismaService.disruptionReport.findUnique.mock.calls[0][0];
+      expect(args.select).toBeDefined();
+      expect(args.select).not.toHaveProperty('userId');
+      expect(args.select).not.toHaveProperty('userLatitude');
+      expect(args.select).not.toHaveProperty('userLongitude');
     });
   });
 });

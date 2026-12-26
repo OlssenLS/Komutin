@@ -58,6 +58,7 @@ describe('StationsService', () => {
       findFirst: vi.fn(),
       findMany: vi.fn(),
       create: vi.fn(),
+      groupBy: vi.fn().mockResolvedValue([]),
     },
     user: {
       update: vi.fn().mockResolvedValue({}),
@@ -69,6 +70,8 @@ describe('StationsService', () => {
     vi.clearAllMocks();
 
     mockTx = {
+      $executeRaw: vi.fn().mockResolvedValue(0),
+      $queryRaw: vi.fn().mockResolvedValue([]),
       disruptionReport: {
         findFirst: vi.fn(),
         create: vi.fn().mockResolvedValue({}),
@@ -259,20 +262,80 @@ describe('StationsService', () => {
             },
           },
           facilityState: {
-            ESCALATOR: { reportCount: 3, status: 'BROKEN' },
+            ESCALATOR: {
+              reportCount: 3,
+              status: 'BROKEN',
+              lastReportedAt: new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+            },
+            LIFT: {
+              reportCount: 3,
+              status: 'BROKEN',
+              lastReportedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+            },
           },
           disruptionState: {},
           updatedAt: now,
         },
       });
 
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([
+        { subCategory: 'LOW', _count: { _all: 2 }, _max: { updatedAt: now } },
+        { subCategory: 'NORMAL', _count: { _all: 8 }, _max: { updatedAt: now } },
+      ]);
+
       const result = await service.getStationStatus('manggarai-1');
       expect(result.station.name).toBe('Stasiun Manggarai');
       expect(result.crowd.currentCrowdLevel).toBe('NORMAL');
+      expect(result.crowd.totalVotes).toBe(10);
       expect(result.crowd.isCrowdOverflow).toBe(false);
       expect(result.delays['krl-bogor:station-bogor']).toBeDefined();
       expect(result.delays['krl-bogor:station-depok']).toBeUndefined();
       expect(result.facilities['ESCALATOR']).toBeDefined();
+      expect(result.facilities['LIFT']).toBeUndefined();
+    });
+
+    it('should count only non-expired CROWD votes on a rolling window', async () => {
+      const latestVoteAt = new Date('2026-12-26T15:00:00.000Z');
+      mockPrismaService.station.findUnique.mockResolvedValue({
+        ...mockStations[0],
+        validDestinations: [],
+        liveStatus: {
+          stationId: 'manggarai-1',
+          // Cached JSON still shows 2 votes (from 2:50pm + 3:00pm)
+          crowdState: {
+            low: 0,
+            medium: 0,
+            high: 2,
+            very_high: 0,
+            updatedAt: latestVoteAt.toISOString(),
+          },
+          delayState: {},
+          facilityState: {},
+          disruptionState: {},
+          updatedAt: latestVoteAt,
+        },
+      });
+      // At 3:10pm only the 3:00pm vote has expiresAt > now
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([
+        { subCategory: 'HIGH', _count: { _all: 1 }, _max: { updatedAt: latestVoteAt } },
+      ]);
+
+      const result = await service.getStationStatus('manggarai-1');
+      expect(result.crowd.totalVotes).toBe(1);
+      expect(result.crowd.breakdown.high).toBe(1);
+      // 1/1 HIGH vote hits the existing >= 80% overflow rule -> VERY_HIGH
+      expect(result.crowd.isCrowdOverflow).toBe(true);
+      expect(result.crowd.currentCrowdLevel).toBe('VERY_HIGH');
+      expect(result.crowd.updatedAt).toBe(latestVoteAt.toISOString());
+
+      const groupByArgs = mockPrismaService.disruptionReport.groupBy.mock.calls[0][0];
+      expect(groupByArgs.where).toMatchObject({
+        stationId: 'manggarai-1',
+        category: 'CROWD',
+        status: 'ACTIVE',
+        isResolution: false,
+        expiresAt: { gt: expect.any(Date) },
+      });
     });
 
     it('should zero out crowdState if updatedAt is older than 15 minutes', async () => {
@@ -297,6 +360,7 @@ describe('StationsService', () => {
         },
       });
 
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([]);
       const result = await service.getStationStatus('manggarai-1');
       expect(result.crowd.breakdown.low).toBe(0);
       expect(result.crowd.breakdown.medium).toBe(0);
@@ -304,10 +368,50 @@ describe('StationsService', () => {
       expect(result.crowd.breakdown.very_high).toBe(0);
       expect(result.crowd.totalVotes).toBe(0);
       expect(result.crowd.currentCrowdLevel).toBe('NORMAL');
+      expect(result.crowd.updatedAt).toBe(expiredCrowdDate);
+    });
+
+    it('should return null crowd.updatedAt when no crowd vote exists', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue({
+        ...mockStations[0],
+        validDestinations: [],
+        liveStatus: {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          delayState: {},
+          facilityState: {},
+          disruptionState: {},
+          updatedAt: new Date(),
+        },
+      });
+
+      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([]);
+      const result = await service.getStationStatus('manggarai-1');
+      expect(result.crowd.totalVotes).toBe(0);
+      expect(result.crowd.updatedAt).toBeNull();
     });
   });
 
   describe('resolveStationIssue', () => {
+    const insideCoords = {
+      userLatitude: -6.2099,
+      userLongitude: 106.8497,
+    };
+
+    it('should reject with 400 when user is farther than 500m from station', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+
+      await expect(
+        service.resolveStationIssue('manggarai-1', 'user-123', {
+          category: 'FACILITY' as any,
+          targetKey: 'ESCALATOR',
+          userLatitude: -6.22,
+          userLongitude: 106.86,
+        }),
+      ).rejects.toThrow(/outside the required 500m radius/);
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+    });
+
     it('should throw 400 when attempting to resolve CROWD category', async () => {
       mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
 
@@ -315,50 +419,110 @@ describe('StationsService', () => {
         service.resolveStationIssue('manggarai-1', 'user-123', {
           category: 'CROWD' as any,
           targetKey: 'HIGH',
+          ...insideCoords,
         }),
       ).rejects.toThrow(/CROWD reports cannot be resolved/);
     });
 
     it('should throw 404 when target issue is not active', async () => {
       mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
-      mockPrismaService.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'manggarai-1',
-        facilityState: {},
-        delayState: {},
-        disruptionState: {},
-      });
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {},
+          delayState: {},
+          disruptionState: {},
+        },
+      ]);
 
       await expect(
         service.resolveStationIssue('manggarai-1', 'user-123', {
           category: 'FACILITY' as any,
           targetKey: 'ESCALATOR',
+          ...insideCoords,
         }),
       ).rejects.toThrow(/No active facility issue found/);
+      expect(mockTx.$executeRaw).not.toHaveBeenCalled();
     });
 
-    it('should increment resolvedCount and clear active entry once threshold reached', async () => {
+    it('should not clear a 1-report issue before reaching 3 resolution votes', async () => {
       mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
-      mockPrismaService.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'manggarai-1',
-        facilityState: {
-          ESCALATOR: { reportCount: 2, resolvedCount: 1, status: 'BROKEN' },
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {
+            ESCALATOR: {
+              reportCount: 1,
+              resolvedCount: 0,
+              status: 'PENDING_QUORUM',
+              lastReportedAt: new Date().toISOString(),
+            },
+          },
+          delayState: {},
+          disruptionState: {},
         },
-        delayState: {},
-        disruptionState: {},
-      });
+      ]);
       mockTx.disruptionReport.findFirst.mockResolvedValue(null);
 
       const result = await service.resolveStationIssue('manggarai-1', 'user-123', {
         category: 'FACILITY' as any,
         targetKey: 'ESCALATOR',
+        ...insideCoords,
       });
 
       expect(result.status).toBe('SUCCESS');
+      expect(result.action).toBe('VOTED_NORMAL');
+      expect(result.cleared).toBe(false);
+      expect(mockTx.stationLiveStatus.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            facilityState: expect.objectContaining({
+              ESCALATOR: expect.objectContaining({ resolvedCount: 1 }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should clear active entry only once resolvedCount reaches 3', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {
+            ESCALATOR: {
+              reportCount: 2,
+              resolvedCount: 2,
+              status: 'BROKEN',
+              lastReportedAt: new Date().toISOString(),
+            },
+          },
+          delayState: {},
+          disruptionState: {},
+        },
+      ]);
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+
+      const result = await service.resolveStationIssue('manggarai-1', 'user-123', {
+        category: 'FACILITY' as any,
+        targetKey: 'ESCALATOR',
+        ...insideCoords,
+      });
+
+      expect(result.status).toBe('SUCCESS');
+      expect(result.action).toBe('CLEARED');
       expect(result.cleared).toBe(true);
+      expect(mockTx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(mockTx.$queryRaw.mock.calls[0][0].join(' ')).toContain('FOR UPDATE');
       expect(mockTx.disruptionReport.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             isResolution: true,
+            userLatitude: insideCoords.userLatitude,
+            userLongitude: insideCoords.userLongitude,
           }),
         }),
       );
@@ -366,14 +530,22 @@ describe('StationsService', () => {
 
     it('should reject duplicate resolution within active window', async () => {
       mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
-      mockPrismaService.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'manggarai-1',
-        facilityState: {
-          ESCALATOR: { reportCount: 2, resolvedCount: 0, status: 'BROKEN' },
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {
+            ESCALATOR: {
+              reportCount: 2,
+              resolvedCount: 0,
+              status: 'BROKEN',
+              lastReportedAt: new Date().toISOString(),
+            },
+          },
+          delayState: {},
+          disruptionState: {},
         },
-        delayState: {},
-        disruptionState: {},
-      });
+      ]);
       mockTx.disruptionReport.findFirst.mockResolvedValue({
         id: 'res-1',
         isResolution: true,
@@ -382,10 +554,54 @@ describe('StationsService', () => {
       const result = await service.resolveStationIssue('manggarai-1', 'user-123', {
         category: 'FACILITY' as any,
         targetKey: 'ESCALATOR',
+        ...insideCoords,
       });
 
       expect(result.status).toBe('ALREADY_RESOLVED');
       expect(mockTx.disruptionReport.create).not.toHaveBeenCalled();
+    });
+
+    it('should throw 404 when resolving an expired facility issue', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {
+            ESCALATOR: {
+              reportCount: 3,
+              resolvedCount: 0,
+              status: 'BROKEN',
+              lastReportedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+            },
+          },
+          delayState: {},
+          disruptionState: {},
+        },
+      ]);
+
+      await expect(
+        service.resolveStationIssue('manggarai-1', 'user-123', {
+          category: 'FACILITY' as any,
+          targetKey: 'ESCALATOR',
+          ...insideCoords,
+        }),
+      ).rejects.toThrow(/No active facility issue found/);
+    });
+  });
+
+  describe('findReports (public projection)', () => {
+    it('should omit userId, userLatitude, and userLongitude from select', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+      mockPrismaService.disruptionReport.findMany.mockResolvedValue([]);
+
+      await service.findReports('manggarai-1');
+
+      const args = mockPrismaService.disruptionReport.findMany.mock.calls[0][0];
+      expect(args.select).toBeDefined();
+      expect(args.select).not.toHaveProperty('userId');
+      expect(args.select).not.toHaveProperty('userLatitude');
+      expect(args.select).not.toHaveProperty('userLongitude');
     });
   });
 });

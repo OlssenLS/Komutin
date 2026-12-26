@@ -4,6 +4,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { lockStationLiveStatus } from './station-live-status.lock.js';
 import { NearbyStationsDto } from './dto/nearby-stations.dto.js';
 import { CreateStationDto } from './dto/create-station.dto.js';
 import { ResolveIssueDto } from './dto/resolve-issue.dto.js';
@@ -32,9 +33,11 @@ export interface NearbyStationsResponse {
 const TTL_MAP: Record<ReportCategory, number> = {
   [ReportCategory.CROWD]: 15 * 60 * 1000,
   [ReportCategory.DELAY]: 45 * 60 * 1000,
-  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000,
+  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000, // Per-user anti-spam cooldown
   [ReportCategory.DISRUPTION]: 2 * 60 * 60 * 1000,
 };
+
+const FACILITY_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day state expiry
 
 const VALID_FACILITIES: string[] = [
   ReportSubCategory.ESCALATOR,
@@ -51,6 +54,20 @@ const VALID_DISRUPTIONS: string[] = [
   ReportSubCategory.STATION_CLOSED,
   ReportSubCategory.MEDICAL_SECURITY,
 ];
+
+function isFacilityActive(entry: any, now: Date): boolean {
+  if (!entry) return false;
+  if (entry.expiresAt) {
+    return new Date(entry.expiresAt) > now;
+  }
+  if (entry.lastReportedAt) {
+    return (
+      now.getTime() - new Date(entry.lastReportedAt).getTime() <=
+      FACILITY_STATE_TTL_MS
+    );
+  }
+  return false;
+}
 
 @Injectable()
 export class StationsService {
@@ -146,7 +163,20 @@ export class StationsService {
     await this.findOne(stationId);
     return this.prisma.disruptionReport.findMany({
       where: { stationId },
-      include: {
+      select: {
+        id: true,
+        category: true,
+        subCategory: true,
+        note: true,
+        stationId: true,
+        lineId: true,
+        destinationStationId: true,
+        isSkippedOrClosed: true,
+        isResolution: true,
+        status: true,
+        expiresAt: true,
+        createdAt: true,
+        updatedAt: true,
         station: {
           select: {
             id: true,
@@ -172,26 +202,40 @@ export class StationsService {
   }
 
   /**
-   * GET /stations/:id/status
-   * Clean O(1) Read Endpoint:
+   * GET /stations/:id
+   * Clean O(1) Read Endpoint with rolling-window CROWD vote expiry:
    * 1. Fetches Station (including validDestinations) + StationLiveStatus.
-   * 2. Filters out expired delayState and disruptionState (expiresAt <= now).
-   * 3. Zeroes out crowdState if updatedAt is older than 15 minutes.
+   * 2. Aggregates active CROWD votes directly from DisruptionReport where expiresAt > now
+   *    so individual votes expire independently on a sliding window.
+   * 3. Filters out expired delayState, facilityState (7d), and disruptionState (2h).
    * 4. Standardizes topNotes: string[] across all active states.
    */
   async getStationStatus(stationId: string) {
-    const station = await this.prisma.station.findUnique({
-      where: { id: stationId },
-      include: {
-        liveStatus: true,
-      },
-    });
+    const now = new Date();
+    const [station, activeCrowdGroups] = await Promise.all([
+      this.prisma.station.findUnique({
+        where: { id: stationId },
+        include: {
+          liveStatus: true,
+        },
+      }),
+      this.prisma.disruptionReport.groupBy({
+        by: ['subCategory'],
+        where: {
+          stationId,
+          category: ReportCategory.CROWD,
+          status: ReportStatus.ACTIVE,
+          isResolution: false,
+          expiresAt: { gt: now },
+        },
+        _count: { _all: true },
+        _max: { updatedAt: true },
+      }),
+    ]);
 
     if (!station) {
       throw new NotFoundException(`Station with ID "${stationId}" was not found`);
     }
-
-    const now = new Date();
 
     // 1. Delays filter: expiresAt > now with standardized topNotes
     const rawDelays = (station.liveStatus?.delayState as Record<string, any>) || {};
@@ -227,45 +271,50 @@ export class StationsService {
       }
     }
 
-    // 3. Facilities with standardized topNotes
+    // 3. Facilities filter: active within 7d TTL with standardized topNotes
     const rawFacilities = (station.liveStatus?.facilityState as Record<string, any>) || {};
     const facilities: Record<string, any> = {};
     for (const [key, val] of Object.entries(rawFacilities)) {
-      const topNotes = Array.isArray(val.topNotes)
-        ? val.topNotes
-        : val.topNote
-          ? [val.topNote]
-          : [];
-      facilities[key] = {
-        ...val,
-        topNotes,
-      };
+      if (isFacilityActive(val, now)) {
+        const topNotes = Array.isArray(val.topNotes)
+          ? val.topNotes
+          : val.topNote
+            ? [val.topNote]
+            : [];
+        facilities[key] = {
+          ...val,
+          topNotes,
+        };
+      }
     }
 
-    // 4. Crowd computation with 15-minute freshness decay
+    // 4. Crowd computation using per-vote rolling window (expiresAt > now)
     const rawCrowd = (station.liveStatus?.crowdState as Record<string, any>) || {};
-    const crowdUpdatedAt = rawCrowd.updatedAt ? new Date(rawCrowd.updatedAt) : null;
-    const isCrowdExpired =
-      !crowdUpdatedAt || now.getTime() - crowdUpdatedAt.getTime() > 15 * 60 * 1000;
 
     let low = 0;
     let medium = 0;
     let high = 0;
     let veryHigh = 0;
+    let latestActiveVoteAt: Date | null = null;
 
-    if (!isCrowdExpired) {
-      low = Number(rawCrowd.low) || 0;
-      medium = Number(rawCrowd.medium ?? rawCrowd.normal) || 0;
-      high = Number(rawCrowd.high) || 0;
-      veryHigh =
-        Number(rawCrowd.very_high ?? rawCrowd.veryHigh ?? rawCrowd.crowdOverflow) || 0;
+    for (const group of activeCrowdGroups) {
+      const count = group._count._all;
+      if (group.subCategory === ReportSubCategory.LOW) low += count;
+      else if (group.subCategory === ReportSubCategory.NORMAL) medium += count;
+      else if (group.subCategory === ReportSubCategory.HIGH) high += count;
+      else if (group.subCategory === ReportSubCategory.VERY_HIGH) veryHigh += count;
+
+      const maxDate = group._max?.updatedAt ? new Date(group._max.updatedAt) : null;
+      if (maxDate && (!latestActiveVoteAt || maxDate > latestActiveVoteAt)) {
+        latestActiveVoteAt = maxDate;
+      }
     }
 
     const totalVotes = low + medium + high + veryHigh;
     const isCrowdOverflow = totalVotes > 0 && (high + veryHigh) / totalVotes >= 0.8;
 
     let currentCrowdLevel: ReportSubCategory = ReportSubCategory.NORMAL;
-    if (!isCrowdExpired && totalVotes > 0) {
+    if (totalVotes > 0) {
       if (veryHigh > 0 && veryHigh >= high && veryHigh >= medium && veryHigh >= low) {
         currentCrowdLevel = ReportSubCategory.VERY_HIGH;
       } else if (high > medium && high > low) {
@@ -291,7 +340,9 @@ export class StationsService {
         very_high: veryHigh,
       },
       totalVotes,
-      updatedAt: isCrowdExpired ? now.toISOString() : rawCrowd.updatedAt,
+      updatedAt: latestActiveVoteAt
+        ? latestActiveVoteAt.toISOString()
+        : (rawCrowd.updatedAt ?? null),
     };
 
     return {
@@ -317,12 +368,28 @@ export class StationsService {
   /**
    * POST /stations/:id/resolve
    * Symmetric Resolution Endpoint:
-   * Returns 400 for invalid category / targetKey format.
+   * Returns 400 for invalid category / targetKey format or outside 500m geofence.
    * Returns 404 if station or target issue is not currently active.
-   * Enforces 1 resolution per userId per target window.
+   * Enforces 1 resolution per userId per target window and requires 3-user quorum to clear.
    */
   async resolveStationIssue(stationId: string, userId: string, dto: ResolveIssueDto) {
     const station = await this.findOne(stationId);
+
+    const MAX_GEOFENCE_METERS = 500;
+    const RESOLUTION_QUORUM = 3;
+
+    // 0. 500m Haversine Geofence Check
+    const distanceMeters = this.calculateHaversineDistanceMeters(
+      dto.userLatitude,
+      dto.userLongitude,
+      station.latitude,
+      station.longitude,
+    );
+    if (distanceMeters > MAX_GEOFENCE_METERS) {
+      throw new BadRequestException(
+        `You are outside the required 500m radius of station "${station.name}" (${distanceMeters}m away). Issues can only be resolved within station radius.`,
+      );
+    }
 
     // 1. CROWD cannot be manually resolved
     if (dto.category === ReportCategory.CROWD) {
@@ -346,51 +413,53 @@ export class StationsService {
       }
     }
 
-    // 3. Verify target issue is ACTUALLY active in StationLiveStatus
-    const liveStatus = await this.prisma.stationLiveStatus.findUnique({
-      where: { stationId },
-    });
-
-    if (!liveStatus) {
-      throw new NotFoundException(
-        `No active disruption records found for station "${station.name}".`,
-      );
-    }
-
     const now = new Date();
-    const delayState = (liveStatus.delayState as Record<string, any>) || {};
-    const facilityState = (liveStatus.facilityState as Record<string, any>) || {};
-    const disruptionState = (liveStatus.disruptionState as Record<string, any>) || {};
-
-    let targetEntry: any = null;
-    if (dto.category === ReportCategory.DELAY) {
-      targetEntry = delayState[dto.targetKey];
-      if (!targetEntry || (targetEntry.expiresAt && new Date(targetEntry.expiresAt) <= now)) {
-        throw new NotFoundException(
-          `No active delay issue found for key "${dto.targetKey}" at station "${station.name}".`,
-        );
-      }
-    } else if (dto.category === ReportCategory.FACILITY) {
-      targetEntry = facilityState[dto.targetKey];
-      if (!targetEntry) {
-        throw new NotFoundException(
-          `No active facility issue found for "${dto.targetKey}" at station "${station.name}".`,
-        );
-      }
-    } else if (dto.category === ReportCategory.DISRUPTION) {
-      targetEntry = disruptionState[dto.targetKey];
-      if (!targetEntry || (targetEntry.expiresAt && new Date(targetEntry.expiresAt) <= now)) {
-        throw new NotFoundException(
-          `No active disruption found for "${dto.targetKey}" at station "${station.name}".`,
-        );
-      }
-    }
-
-    const ttlMs = TTL_MAP[dto.category] || 2 * 60 * 60 * 1000;
-    const windowStart = new Date(now.getTime() - ttlMs);
-    const expiresAt = new Date(now.getTime() + ttlMs);
+    const cooldownMs = TTL_MAP[dto.category] || 2 * 60 * 60 * 1000;
+    const stateTtlMs =
+      dto.category === ReportCategory.FACILITY
+        ? FACILITY_STATE_TTL_MS
+        : cooldownMs;
+    const windowStart = new Date(now.getTime() - cooldownMs);
+    const expiresAt = new Date(now.getTime() + stateTtlMs);
 
     return this.prisma.$transaction(async (tx) => {
+      // 3. Lock and verify target issue is ACTUALLY active inside the transaction
+      const liveStatus = await lockStationLiveStatus(tx, stationId, false);
+
+      if (!liveStatus) {
+        throw new NotFoundException(
+          `No active disruption records found for station "${station.name}".`,
+        );
+      }
+
+      const delayState = (liveStatus.delayState as Record<string, any>) || {};
+      const facilityState = (liveStatus.facilityState as Record<string, any>) || {};
+      const disruptionState = (liveStatus.disruptionState as Record<string, any>) || {};
+
+      let targetEntry: any = null;
+      if (dto.category === ReportCategory.DELAY) {
+        targetEntry = delayState[dto.targetKey];
+        if (!targetEntry || (targetEntry.expiresAt && new Date(targetEntry.expiresAt) <= now)) {
+          throw new NotFoundException(
+            `No active delay issue found for key "${dto.targetKey}" at station "${station.name}".`,
+          );
+        }
+      } else if (dto.category === ReportCategory.FACILITY) {
+        targetEntry = facilityState[dto.targetKey];
+        if (!isFacilityActive(targetEntry, now)) {
+          throw new NotFoundException(
+            `No active facility issue found for "${dto.targetKey}" at station "${station.name}".`,
+          );
+        }
+      } else if (dto.category === ReportCategory.DISRUPTION) {
+        targetEntry = disruptionState[dto.targetKey];
+        if (!targetEntry || (targetEntry.expiresAt && new Date(targetEntry.expiresAt) <= now)) {
+          throw new NotFoundException(
+            `No active disruption found for "${dto.targetKey}" at station "${station.name}".`,
+          );
+        }
+      }
+
       // 4. Idempotency check: 1 resolution per userId per target window
       const resolutionWhere: any = {
         userId,
@@ -443,25 +512,23 @@ export class StationsService {
           subCategory,
           lineId,
           destinationStationId,
+          userLatitude: dto.userLatitude,
+          userLongitude: dto.userLongitude,
           isResolution: true,
           status: ReportStatus.RESOLVED,
           expiresAt,
         },
       });
 
-      // 6. Update materialized StationLiveStatus
+      // 6. Update materialized StationLiveStatus (strict 3-vote quorum to clear)
       let cleared = false;
 
       if (dto.category === ReportCategory.DELAY) {
         const entry = delayState[dto.targetKey];
         if (entry) {
           entry.resolvedCount = (Number(entry.resolvedCount) || 0) + 1;
-          const totalReports =
-            (Number(entry.minorCount) || 0) +
-            (Number(entry.mediumCount) || 0) +
-            (Number(entry.majorCount) || 0);
 
-          if (entry.resolvedCount >= 3 || entry.resolvedCount >= totalReports) {
+          if (entry.resolvedCount >= RESOLUTION_QUORUM) {
             delete delayState[dto.targetKey];
             cleared = true;
           } else {
@@ -472,9 +539,8 @@ export class StationsService {
         const entry = facilityState[dto.targetKey];
         if (entry) {
           entry.resolvedCount = (Number(entry.resolvedCount) || 0) + 1;
-          const reportCount = Number(entry.reportCount) || 0;
 
-          if (entry.resolvedCount >= 3 || entry.resolvedCount >= reportCount) {
+          if (entry.resolvedCount >= RESOLUTION_QUORUM) {
             delete facilityState[dto.targetKey];
             cleared = true;
           } else {
@@ -485,9 +551,8 @@ export class StationsService {
         const entry = disruptionState[dto.targetKey];
         if (entry) {
           entry.resolvedCount = (Number(entry.resolvedCount) || 0) + 1;
-          const reportCount = Number(entry.reportCount) || 0;
 
-          if (entry.resolvedCount >= 3 || entry.resolvedCount >= reportCount) {
+          if (entry.resolvedCount >= RESOLUTION_QUORUM) {
             delete disruptionState[dto.targetKey];
             cleared = true;
           } else {

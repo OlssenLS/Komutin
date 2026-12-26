@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { TRANSIT_TRACKS, TransitTrack } from '../stations/transit-tracks.js';
+import { getRequiredJwtSecret } from '../auth/jwt-secret.util.js';
 
 export type { TransitTrack };
 
@@ -27,8 +28,7 @@ export class SimulatorService {
    * Generates or fetches 3 authenticated JWT tokens for simulator personas
    */
   async getSimulationTokens(): Promise<{ tokens: { id: string; name: string; token: string }[] }> {
-    const accessSecret =
-      this.configService.get<string>('JWT_ACCESS_SECRET') || 'komuter_access_secret_key';
+    const accessSecret = getRequiredJwtSecret(this.configService, 'JWT_ACCESS_SECRET');
 
     const testUsers = [
       { email: 'simulator_alpha@komutin.com', username: 'sim_alpha', name: 'Simulator Operator Alpha' },

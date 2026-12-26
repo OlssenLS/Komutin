@@ -1815,12 +1815,15 @@
         const facilityRows = defaultFacilities.map(fKey => {
           const f = facilities[fKey] || { status: 'OPERATIONAL', reportCount: 0, resolvedCount: 0 };
           const isBroken = f.status === 'BROKEN';
+          const expiryLabel = f.expiresAt
+            ? ` • exp ${new Date(f.expiresAt).toLocaleDateString()}`
+            : '';
           return `
             <div class="facility-row">
               <span style="font-weight: 600;">${fKey.replace(/_/g, ' ')}</span>
               <div style="display: flex; align-items: center; gap: 6px;">
                 <span class="status-badge ${isBroken ? 'status-broken' : 'status-operational'}">
-                  ${f.status} (${f.reportCount || 0} broken / ${f.resolvedCount || 0} normal)
+                  ${f.status} (${f.reportCount || 0} broken / ${f.resolvedCount || 0}/3 normal${expiryLabel})
                 </span>
                 <button class="btn-resolve" onclick="resolveTarget('${stationId}', 'FACILITY', '${fKey}')">Sudah Normal</button>
               </div>
@@ -1849,6 +1852,9 @@
               <span>Med: <b>${med}</b> (${medPct}%)</span>
               <span>High: <b>${high}</b> (${highPct}%)</span>
               <span>V.High: <b>${vhigh}</b> (${vhighPct}%)</span>
+            </div>
+            <div style="font-size: 10px; color: var(--text-dim); margin-top: 4px;">
+              Rolling 15m window • Last vote: ${crowd.updatedAt ? new Date(crowd.updatedAt).toLocaleTimeString() : 'None'}${crowd.isCrowdOverflow ? ' • <b style="color:#EF4444;">OVERFLOW</b>' : ''}
             </div>
           </div>
 
@@ -1929,7 +1935,8 @@
                       </div>
                       ${d.isSkippedOrClosed ? '<div style="font-size: 10px; color: #FECACA; font-weight: bold; margin-bottom: 2px;">STATION BYPASSED / CLOSED</div>' : ''}
                       ${d.topNotes && d.topNotes.length ? `<div style="font-size: 10px; color: var(--text-muted); font-style: italic; margin-bottom: 4px;">"${d.topNotes[0]}"</div>` : ''}
-                      <div style="display: flex; justify-content: flex-end; margin-top: 4px;">
+                      <div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 6px; margin-top: 4px;">
+                        <span style="font-size: 10px; color: var(--text-dim);">${d.resolvedCount || 0}/3 resolution votes</span>
                         <button class="btn-resolve" onclick="resolveTarget('${stationId}', 'DISRUPTION', '${k}')">Sudah Normal</button>
                       </div>
                     </div>
@@ -1968,7 +1975,11 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || 'Submission failed');
 
-        showToast(`Crowd vote (${subCategory}) submitted as ${activeUser.name}.`);
+        showToast(
+          data.action === 'CROWD_VOTE_UPDATED'
+            ? `Crowd vote updated to ${subCategory} as ${activeUser.name}.`
+            : `Crowd vote (${subCategory}) submitted as ${activeUser.name}.`
+        );
         noteInput.value = '';
         await refreshAll();
       } catch (err) {
@@ -2005,7 +2016,11 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || 'Submission failed');
 
-        showToast(`Delay report (${subCategory}) submitted as ${activeUser.name}.`);
+        showToast(
+          data.status === 'ALREADY_REPORTED'
+            ? (data.message || `Already reported this delay as ${activeUser.name}.`)
+            : `Delay report (${subCategory}) submitted as ${activeUser.name}.`
+        );
         noteInput.value = '';
         await refreshAll();
       } catch (err) {
@@ -2038,7 +2053,11 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || 'Submission failed');
 
-        showToast(`Facility report (${subCategory}) submitted as ${activeUser.name}.`);
+        showToast(
+          data.status === 'ALREADY_REPORTED'
+            ? (data.message || `Already reported this facility as ${activeUser.name}.`)
+            : `Facility report (${subCategory}) submitted as ${activeUser.name}.`
+        );
         noteInput.value = '';
         await refreshAll();
       } catch (err) {
@@ -2073,7 +2092,11 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || 'Submission failed');
 
-        showToast(`Disruption report (${subCategory}) submitted as ${activeUser.name}.`);
+        showToast(
+          data.status === 'ALREADY_REPORTED'
+            ? (data.message || `Already reported this disruption as ${activeUser.name}.`)
+            : `Disruption report (${subCategory}) submitted as ${activeUser.name}.`
+        );
         noteInput.value = '';
         await refreshAll();
       } catch (err) {
@@ -2083,6 +2106,12 @@
 
     // --- Resolution Handler ("Sudah Normal") ---
     window.resolveTarget = async function(stationId, category, targetKey) {
+      const station = stations.find(s => s.id === stationId) || selectedStation;
+      if (!station) {
+        alert('Resolution error: station coordinates not loaded.');
+        return;
+      }
+
       try {
         const res = await fetch(`/stations/${stationId}/resolve`, {
           method: 'POST',
@@ -2093,13 +2122,21 @@
           body: JSON.stringify({
             category,
             targetKey,
+            userLatitude: station.latitude,
+            userLongitude: station.longitude,
           }),
         });
 
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || 'Resolution failed');
 
-        showToast(`Submitted resolution vote as ${activeUser.name}.`);
+        if (data.status === 'ALREADY_RESOLVED') {
+          showToast(data.message || `Already voted normal as ${activeUser.name}.`);
+        } else if (data.cleared) {
+          showToast(`Issue cleared (3/3 consensus) by ${activeUser.name}!`);
+        } else {
+          showToast(`Resolution vote counted as ${activeUser.name}.`);
+        }
         await refreshAll();
       } catch (err) {
         alert('Resolution error: ' + err.message);

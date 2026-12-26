@@ -80,6 +80,30 @@ export function formatSubCategoryHeadline(
   return `${label} di ${stationName}`;
 }
 
+function normalizeLineToken(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/^(krl|mrt|lrt|tj)-/i, '')
+    .replace(/\s+/g, '-');
+}
+
+function findMatchingStationLine(
+  lineInput: string,
+  stationLines: string[],
+): string | null {
+  const cleanInput = normalizeLineToken(lineInput);
+  return (
+    stationLines.find((l) => {
+      const cleanLine = normalizeLineToken(l);
+      return (
+        cleanLine === cleanInput ||
+        cleanLine.includes(cleanInput) ||
+        cleanInput.includes(cleanLine)
+      );
+    }) ?? null
+  );
+}
+
 @Injectable()
 export class ReportsService {
   constructor(
@@ -122,8 +146,14 @@ export class ReportsService {
       );
     }
 
-    // 3. Strict DELAY validation
-    const lineInput = (dto.lineName || dto.lineId)?.trim() || null;
+    // 3. Strict DELAY validation & canonical lineName resolution
+    const rawLineInput = (dto.lineName || dto.lineId)?.trim() || null;
+    const stationLines = station.lineNames || [];
+    const matchedStationLine =
+      rawLineInput && stationLines.length > 0
+        ? findMatchingStationLine(rawLineInput, stationLines)
+        : null;
+    const lineInput = matchedStationLine ?? rawLineInput;
     let validatedDestStation: any = null;
 
     if (dto.category === ReportCategory.DELAY) {
@@ -133,7 +163,7 @@ export class ReportsService {
         );
       }
 
-      if (!lineInput) {
+      if (!rawLineInput) {
         throw new BadRequestException(
           'lineName is required when reporting a DELAY.',
         );
@@ -150,12 +180,20 @@ export class ReportsService {
         );
       }
 
+      // Check line against station.lineNames if configured
+      if (stationLines.length > 0 && !matchedStationLine) {
+        throw new BadRequestException(
+          `Station "${station.name}" does not serve line "${rawLineInput}". Served lines: ${stationLines.join(', ')}`,
+        );
+      }
+
       // Check destination against station.validDestinations if configured
       const validDestinations = Array.isArray(station.validDestinations)
         ? (station.validDestinations as any[])
         : [];
 
       if (validDestinations.length > 0) {
+        const cleanInput = normalizeLineToken(lineInput!);
         const isValidDest = validDestinations.some((d) => {
           const matchesStation =
             d === validatedDestStation.id ||
@@ -172,16 +210,8 @@ export class ReportsService {
           }
 
           // If entry specifies lineName and user supplied a line, ensure the line matches as well
-          if (d?.lineName && lineInput) {
-            const cleanInput = lineInput
-              .toLowerCase()
-              .replace(/^(krl|mrt|lrt|tj)-/i, '')
-              .replace(/\s+/g, '-');
-            const cleanDestLine = d.lineName
-              .toLowerCase()
-              .replace(/^(krl|mrt|lrt|tj)-/i, '')
-              .replace(/\s+/g, '-');
-
+          if (d?.lineName) {
+            const cleanDestLine = normalizeLineToken(d.lineName);
             return (
               cleanInput === cleanDestLine ||
               cleanInput.includes(cleanDestLine) ||
@@ -195,34 +225,6 @@ export class ReportsService {
         if (!isValidDest) {
           throw new BadRequestException(
             `Station "${validatedDestStation.name}" is not a valid destination/terminus for "${station.name}".`,
-          );
-        }
-      }
-
-      // Check line against station.lineNames if configured
-      const stationLines = station.lineNames || [];
-      if (stationLines.length > 0) {
-        const cleanInput = lineInput
-          .toLowerCase()
-          .replace(/^(krl|mrt|lrt|tj)-/i, '')
-          .replace(/\s+/g, '-');
-
-        const isValidLine = stationLines.some((l) => {
-          const cleanLine = l
-            .toLowerCase()
-            .replace(/^(krl|mrt|lrt|tj)-/i, '')
-            .replace(/\s+/g, '-');
-
-          return (
-            cleanLine === cleanInput ||
-            cleanLine.includes(cleanInput) ||
-            cleanInput.includes(cleanLine)
-          );
-        });
-
-        if (!isValidLine) {
-          throw new BadRequestException(
-            `Station "${station.name}" does not serve line "${lineInput}". Served lines: ${stationLines.join(', ')}`,
           );
         }
       }
@@ -366,19 +368,24 @@ export class ReportsService {
       } else if (dto.category === ReportCategory.DELAY) {
         // No ALL:ALL fallback: lineInput and destinationStationId are guaranteed
         const delayKey = `${lineInput}:${validatedDestStation.id}`;
+        const existingDelay = delayState[delayKey];
+        const isExistingDelayActive =
+          existingDelay?.expiresAt && new Date(existingDelay.expiresAt) > now;
 
-        const currentDelay = delayState[delayKey] || {
-          lineName: lineInput,
-          lineId: lineInput,
-          destinationStationId: validatedDestStation.id,
-          destinationName: validatedDestStation.name,
-          minorCount: 0,
-          mediumCount: 0,
-          majorCount: 0,
-          resolvedCount: 0,
-          topNotes: [],
-          expiresAt: expiresAt.toISOString(),
-        };
+        const currentDelay = isExistingDelayActive
+          ? existingDelay
+          : {
+              lineName: lineInput,
+              lineId: lineInput,
+              destinationStationId: validatedDestStation.id,
+              destinationName: validatedDestStation.name,
+              minorCount: 0,
+              mediumCount: 0,
+              majorCount: 0,
+              resolvedCount: 0,
+              topNotes: [],
+              expiresAt: expiresAt.toISOString(),
+            };
 
         if (dto.subCategory === ReportSubCategory.MINOR) {
           currentDelay.minorCount = (Number(currentDelay.minorCount) || 0) + 1;
@@ -429,18 +436,25 @@ export class ReportsService {
         facilityState[facilityKey] = currentFacility;
       } else if (dto.category === ReportCategory.DISRUPTION) {
         const disruptionKey = dto.subCategory;
-        const currentDisruption = disruptionState[disruptionKey] || {
-          subCategory: dto.subCategory,
-          reportCount: 0,
-          resolvedCount: 0,
-          status: 'PENDING_QUORUM',
-          isSkippedOrClosed: false,
-          affectedLineIds: [],
-          topNote: null,
-          topNotes: [],
-          startedAt: now.toISOString(),
-          expiresAt: expiresAt.toISOString(),
-        };
+        const existingDisruption = disruptionState[disruptionKey];
+        const isExistingDisruptionActive =
+          existingDisruption?.expiresAt &&
+          new Date(existingDisruption.expiresAt) > now;
+
+        const currentDisruption = isExistingDisruptionActive
+          ? existingDisruption
+          : {
+              subCategory: dto.subCategory,
+              reportCount: 0,
+              resolvedCount: 0,
+              status: 'PENDING_QUORUM',
+              isSkippedOrClosed: false,
+              affectedLineIds: [],
+              topNote: null,
+              topNotes: [],
+              startedAt: now.toISOString(),
+              expiresAt: expiresAt.toISOString(),
+            };
 
         currentDisruption.reportCount =
           (Number(currentDisruption.reportCount) || 0) + 1;
@@ -511,25 +525,37 @@ export class ReportsService {
    */
   async getGlobalFeed(): Promise<MergedFeedCard[]> {
     const now = new Date();
-    const [allStations, liveStatuses, activeCrowdGroups] = await Promise.all([
-      this.prisma.station.findMany(),
-      this.prisma.stationLiveStatus.findMany({
-        include: {
-          station: true,
-        },
-      }),
-      this.prisma.disruptionReport.groupBy({
-        by: ['stationId', 'subCategory'],
-        where: {
-          category: ReportCategory.CROWD,
-          status: ReportStatus.ACTIVE,
-          isResolution: false,
-          expiresAt: { gt: now },
-        },
-        _count: { _all: true },
-        _max: { updatedAt: true },
-      }),
-    ]);
+    const [allStations, liveStatuses, activeCrowdGroups, activeDelayGroups] =
+      await Promise.all([
+        this.prisma.station.findMany(),
+        this.prisma.stationLiveStatus.findMany({
+          include: {
+            station: true,
+          },
+        }),
+        this.prisma.disruptionReport.groupBy({
+          by: ['stationId', 'subCategory'],
+          where: {
+            category: ReportCategory.CROWD,
+            status: ReportStatus.ACTIVE,
+            isResolution: false,
+            expiresAt: { gt: now },
+          },
+          _count: { _all: true },
+          _max: { updatedAt: true },
+        }),
+        this.prisma.disruptionReport.groupBy({
+          by: ['stationId', 'lineId', 'destinationStationId', 'subCategory'],
+          where: {
+            category: ReportCategory.DELAY,
+            status: ReportStatus.ACTIVE,
+            isResolution: false,
+            expiresAt: { gt: now },
+          },
+          _count: { _all: true },
+          _max: { expiresAt: true },
+        }),
+      ]);
 
     const rollingCrowdByStation = new Map<string, Record<string, any>>();
     for (const group of activeCrowdGroups) {
@@ -551,10 +577,70 @@ export class ReportsService {
       rollingCrowdByStation.set(group.stationId, current);
     }
 
-    const effectiveLiveStatuses = liveStatuses.map((ls) => ({
-      ...ls,
-      crowdState: rollingCrowdByStation.get(ls.stationId) || {},
-    }));
+    const rollingDelaysByStation = new Map<
+      string,
+      Map<
+        string,
+        {
+          minorCount: number;
+          mediumCount: number;
+          majorCount: number;
+          expiresAt: string | null;
+        }
+      >
+    >();
+    for (const group of activeDelayGroups) {
+      if (!group.lineId || !group.destinationStationId) continue;
+      const key = `${group.lineId}:${group.destinationStationId}`;
+      const stationMap = rollingDelaysByStation.get(group.stationId) || new Map();
+      const current = stationMap.get(key) || {
+        minorCount: 0,
+        mediumCount: 0,
+        majorCount: 0,
+        expiresAt: null as string | null,
+      };
+      if (group.subCategory === ReportSubCategory.MINOR) {
+        current.minorCount += group._count._all;
+      } else if (group.subCategory === ReportSubCategory.MEDIUM) {
+        current.mediumCount += group._count._all;
+      } else if (group.subCategory === ReportSubCategory.MAJOR) {
+        current.majorCount += group._count._all;
+      }
+      const maxExp = group._max?.expiresAt
+        ? new Date(group._max.expiresAt).toISOString()
+        : null;
+      if (maxExp && (!current.expiresAt || maxExp > current.expiresAt)) {
+        current.expiresAt = maxExp;
+      }
+      stationMap.set(key, current);
+      rollingDelaysByStation.set(group.stationId, stationMap);
+    }
+
+    const effectiveLiveStatuses = liveStatuses.map((ls) => {
+      const rawDelays = (ls.delayState as Record<string, any>) || {};
+      const stationRollingDelays = rollingDelaysByStation.get(ls.stationId);
+      const effectiveDelays: Record<string, any> = {};
+
+      if (stationRollingDelays) {
+        for (const [key, counts] of stationRollingDelays.entries()) {
+          const meta = rawDelays[key];
+          if (!meta) continue; // Cleared by resolution quorum
+          effectiveDelays[key] = {
+            ...meta,
+            minorCount: counts.minorCount,
+            mediumCount: counts.mediumCount,
+            majorCount: counts.majorCount,
+            expiresAt: counts.expiresAt,
+          };
+        }
+      }
+
+      return {
+        ...ls,
+        crowdState: rollingCrowdByStation.get(ls.stationId) || {},
+        delayState: effectiveDelays,
+      };
+    });
 
     return this.eventMergingService.synthesizeFeed(
       allStations,

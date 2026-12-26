@@ -749,6 +749,13 @@ describe('EventMergingService', () => {
               expiresAt: expires,
               topNotes: ['Antrian sinyal Duri'],
             },
+            // Unrelated line at interchange Duri must NOT inflate Tangerang Line totalReports
+            'Cikarang Line:st-cikarang': {
+              lineName: 'Cikarang Line',
+              majorCount: 9,
+              expiresAt: expires,
+              topNotes: ['Unrelated Cikarang note'],
+            },
           },
           facilityState: {},
           disruptionState: {},

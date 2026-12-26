@@ -239,6 +239,121 @@ describe('ReportsService', () => {
       );
     });
 
+    it('should reset stale expired DELAY entry when a new report arrives', async () => {
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {
+            'Bogor Line:station-manggarai': {
+              lineName: 'Bogor Line',
+              lineId: 'Bogor Line',
+              destinationStationId: 'station-manggarai',
+              destinationName: 'Stasiun Manggarai',
+              minorCount: 2,
+              mediumCount: 1,
+              majorCount: 4,
+              resolvedCount: 2,
+              topNotes: ['Old delay note'],
+              expiresAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+            },
+          },
+          facilityState: {},
+          disruptionState: {},
+        },
+      ]);
+
+      await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.DELAY,
+        subCategory: ReportSubCategory.MINOR,
+        lineId: 'krl-bogor',
+        destinationStationId: 'station-manggarai',
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+        note: 'Telat baru',
+      });
+
+      // Canonicalized from 'krl-bogor' -> 'Bogor Line' in both audit row and delayState key
+      expect(mockTx.disruptionReport.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            lineId: 'Bogor Line',
+          }),
+        }),
+      );
+      expect(mockTx.stationLiveStatus.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            delayState: expect.objectContaining({
+              'Bogor Line:station-manggarai': expect.objectContaining({
+                lineName: 'Bogor Line',
+                lineId: 'Bogor Line',
+                minorCount: 1,
+                mediumCount: 0,
+                majorCount: 0,
+                resolvedCount: 0,
+                topNotes: ['Telat baru'],
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should reset stale expired DISRUPTION entry when a new report arrives', async () => {
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {},
+          facilityState: {},
+          disruptionState: {
+            FLOOD_WEATHER: {
+              subCategory: ReportSubCategory.FLOOD_WEATHER,
+              reportCount: 4,
+              resolvedCount: 2,
+              status: 'ACTIVE',
+              isSkippedOrClosed: true,
+              affectedLineIds: ['Cikarang Line'],
+              topNotes: ['Old flood'],
+              startedAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
+              expiresAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+            },
+          },
+        },
+      ]);
+
+      await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.DISRUPTION,
+        subCategory: ReportSubCategory.FLOOD_WEATHER,
+        lineName: 'krl-bogor',
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+        note: 'Genangan baru',
+      });
+
+      expect(mockTx.stationLiveStatus.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            disruptionState: expect.objectContaining({
+              FLOOD_WEATHER: expect.objectContaining({
+                reportCount: 1,
+                resolvedCount: 0,
+                status: 'PENDING_QUORUM',
+                isSkippedOrClosed: false,
+                affectedLineIds: ['Bogor Line'],
+                topNotes: ['Genangan baru'],
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
     it('should return ALREADY_REPORTED for duplicate DELAY within window', async () => {
       mockTx.disruptionReport.findFirst.mockResolvedValue(mockReport);
 
@@ -471,19 +586,75 @@ describe('ReportsService', () => {
           },
         },
       ]);
-      // Rolling window query has only 1 active LOW vote
-      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([
-        {
-          stationId: 'station-manggarai',
-          subCategory: ReportSubCategory.LOW,
-          _count: { _all: 1 },
-          _max: { updatedAt: now },
-        },
-      ]);
+      // Rolling window query has only 1 active LOW vote (and no active delays)
+      mockPrismaService.disruptionReport.groupBy
+        .mockResolvedValueOnce([
+          {
+            stationId: 'station-manggarai',
+            subCategory: ReportSubCategory.LOW,
+            _count: { _all: 1 },
+            _max: { updatedAt: now },
+          },
+        ])
+        .mockResolvedValueOnce([]);
 
       const feed = await service.getGlobalFeed();
       expect(feed.length).toBe(1);
       expect(feed[0].crowdImpact).toBeNull();
+    });
+
+    it('should use rolling non-expired DELAY counts in global feed and skip cleared keys', async () => {
+      const now = new Date();
+      const futureDate = new Date(now.getTime() + 30 * 60 * 1000);
+      const spy = vi.spyOn(service['eventMergingService'], 'synthesizeFeed').mockReturnValue([]);
+
+      mockPrismaService.stationLiveStatus.findMany.mockResolvedValue([
+        {
+          stationId: 'station-manggarai',
+          station: mockStation,
+          updatedAt: now,
+          crowdState: {},
+          delayState: {
+            'Bogor Line:st-bogor': {
+              lineName: 'Bogor Line',
+              destinationName: 'Stasiun Bogor',
+              majorCount: 5, // stale cached count
+              topNotes: ['Antre'],
+              expiresAt: futureDate.toISOString(),
+            },
+          },
+        },
+      ]);
+
+      mockPrismaService.disruptionReport.groupBy
+        .mockResolvedValueOnce([]) // crowd
+        .mockResolvedValueOnce([
+          {
+            stationId: 'station-manggarai',
+            lineId: 'Bogor Line',
+            destinationStationId: 'st-bogor',
+            subCategory: ReportSubCategory.MAJOR,
+            _count: { _all: 2 },
+            _max: { expiresAt: futureDate },
+          },
+          {
+            // Cleared from delayState -> must stay excluded
+            stationId: 'station-manggarai',
+            lineId: 'Cikarang Line',
+            destinationStationId: 'st-bekasi',
+            subCategory: ReportSubCategory.MAJOR,
+            _count: { _all: 4 },
+            _max: { expiresAt: futureDate },
+          },
+        ]);
+
+      await service.getGlobalFeed();
+
+      const passedStatuses = spy.mock.calls[0][1];
+      const passedDelays = passedStatuses[0].delayState as Record<string, any>;
+      expect(passedDelays['Bogor Line:st-bogor'].majorCount).toBe(2);
+      expect(passedDelays['Cikarang Line:st-bekasi']).toBeUndefined();
+      spy.mockRestore();
     });
   });
 

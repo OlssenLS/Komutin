@@ -650,12 +650,13 @@ export class EventMergingService {
                 crowdNames.push(s.name);
               }
               const delayState = (ls.delayState as Record<string, any>) || {};
-              for (const entry of Object.values(delayState)) {
+              for (const [key, entry] of Object.entries(delayState)) {
                 if (
                   entry &&
                   Number(entry.majorCount) >= 3 &&
                   entry.expiresAt &&
-                  new Date(entry.expiresAt) > now
+                  new Date(entry.expiresAt) > now &&
+                  this.delayMatchesLine(key, entry, lineName)
                 ) {
                   totalReports += Number(entry.majorCount) || 0;
                   if (Array.isArray(entry.topNotes)) {
@@ -768,6 +769,15 @@ export class EventMergingService {
     return false;
   }
 
+  private delayMatchesLine(key: string, entry: any, lineName: string): boolean {
+    return (
+      entry.lineName === lineName ||
+      entry.lineId === lineName ||
+      key.startsWith(`${lineName}:`) ||
+      !entry.lineName
+    );
+  }
+
   private hasActiveMajorDelayOnLine(
     ls: StationLiveStatus | undefined,
     lineName: string,
@@ -780,16 +790,10 @@ export class EventMergingService {
         entry &&
         Number(entry.majorCount) >= 3 &&
         entry.expiresAt &&
-        new Date(entry.expiresAt) > now
+        new Date(entry.expiresAt) > now &&
+        this.delayMatchesLine(key, entry, lineName)
       ) {
-        const matchesLine =
-          entry.lineName === lineName ||
-          entry.lineId === lineName ||
-          key.startsWith(`${lineName}:`) ||
-          !entry.lineName; // fallback matches
-        if (matchesLine) {
-          return true;
-        }
+        return true;
       }
     }
     return false;

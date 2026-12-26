@@ -212,7 +212,7 @@ export class StationsService {
    */
   async getStationStatus(stationId: string) {
     const now = new Date();
-    const [station, activeCrowdGroups] = await Promise.all([
+    const [station, activeCrowdGroups, activeDelayGroups] = await Promise.all([
       this.prisma.station.findUnique({
         where: { id: stationId },
         include: {
@@ -231,27 +231,81 @@ export class StationsService {
         _count: { _all: true },
         _max: { updatedAt: true },
       }),
+      this.prisma.disruptionReport.groupBy({
+        by: ['lineId', 'destinationStationId', 'subCategory'],
+        where: {
+          stationId,
+          category: ReportCategory.DELAY,
+          status: ReportStatus.ACTIVE,
+          isResolution: false,
+          expiresAt: { gt: now },
+        },
+        _count: { _all: true },
+        _max: { expiresAt: true },
+      }),
     ]);
 
     if (!station) {
       throw new NotFoundException(`Station with ID "${stationId}" was not found`);
     }
 
-    // 1. Delays filter: expiresAt > now with standardized topNotes
+    // 1. Delays computed on a per-report rolling window (expiresAt > now)
+    //    while keeping metadata (topNotes, resolvedCount) from StationLiveStatus
     const rawDelays = (station.liveStatus?.delayState as Record<string, any>) || {};
-    const delays: Record<string, any> = {};
-    for (const [key, val] of Object.entries(rawDelays)) {
-      if (val?.expiresAt && new Date(val.expiresAt) > now) {
-        const topNotes = Array.isArray(val.topNotes)
-          ? val.topNotes
-          : val.topNote
-            ? [val.topNote]
-            : [];
-        delays[key] = {
-          ...val,
-          topNotes,
-        };
+    const rollingDelays = new Map<
+      string,
+      {
+        minorCount: number;
+        mediumCount: number;
+        majorCount: number;
+        expiresAt: string | null;
       }
+    >();
+
+    for (const group of activeDelayGroups) {
+      if (!group.lineId || !group.destinationStationId) continue;
+      const key = `${group.lineId}:${group.destinationStationId}`;
+      const current = rollingDelays.get(key) || {
+        minorCount: 0,
+        mediumCount: 0,
+        majorCount: 0,
+        expiresAt: null as string | null,
+      };
+
+      if (group.subCategory === ReportSubCategory.MINOR) {
+        current.minorCount += group._count._all;
+      } else if (group.subCategory === ReportSubCategory.MEDIUM) {
+        current.mediumCount += group._count._all;
+      } else if (group.subCategory === ReportSubCategory.MAJOR) {
+        current.majorCount += group._count._all;
+      }
+
+      const maxExp = group._max?.expiresAt
+        ? new Date(group._max.expiresAt).toISOString()
+        : null;
+      if (maxExp && (!current.expiresAt || maxExp > current.expiresAt)) {
+        current.expiresAt = maxExp;
+      }
+      rollingDelays.set(key, current);
+    }
+
+    const delays: Record<string, any> = {};
+    for (const [key, counts] of rollingDelays.entries()) {
+      const val = rawDelays[key];
+      if (!val) continue; // Already cleared by resolution quorum
+      const topNotes = Array.isArray(val.topNotes)
+        ? val.topNotes
+        : val.topNote
+          ? [val.topNote]
+          : [];
+      delays[key] = {
+        ...val,
+        minorCount: counts.minorCount,
+        mediumCount: counts.mediumCount,
+        majorCount: counts.majorCount,
+        expiresAt: counts.expiresAt,
+        topNotes,
+      };
     }
 
     // 2. Disruptions filter: expiresAt > now with standardized topNotes

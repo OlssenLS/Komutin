@@ -33,9 +33,11 @@ export interface NearbyStationsResponse {
 const TTL_MAP: Record<ReportCategory, number> = {
   [ReportCategory.CROWD]: 15 * 60 * 1000,
   [ReportCategory.DELAY]: 45 * 60 * 1000,
-  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000,
+  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000, // Per-user anti-spam cooldown
   [ReportCategory.DISRUPTION]: 2 * 60 * 60 * 1000,
 };
+
+const FACILITY_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day state expiry
 
 const VALID_FACILITIES: string[] = [
   ReportSubCategory.ESCALATOR,
@@ -52,6 +54,20 @@ const VALID_DISRUPTIONS: string[] = [
   ReportSubCategory.STATION_CLOSED,
   ReportSubCategory.MEDICAL_SECURITY,
 ];
+
+function isFacilityActive(entry: any, now: Date): boolean {
+  if (!entry) return false;
+  if (entry.expiresAt) {
+    return new Date(entry.expiresAt) > now;
+  }
+  if (entry.lastReportedAt) {
+    return (
+      now.getTime() - new Date(entry.lastReportedAt).getTime() <=
+      FACILITY_STATE_TTL_MS
+    );
+  }
+  return false;
+}
 
 @Injectable()
 export class StationsService {
@@ -241,19 +257,21 @@ export class StationsService {
       }
     }
 
-    // 3. Facilities with standardized topNotes
+    // 3. Facilities filter: active within 2h TTL with standardized topNotes
     const rawFacilities = (station.liveStatus?.facilityState as Record<string, any>) || {};
     const facilities: Record<string, any> = {};
     for (const [key, val] of Object.entries(rawFacilities)) {
-      const topNotes = Array.isArray(val.topNotes)
-        ? val.topNotes
-        : val.topNote
-          ? [val.topNote]
-          : [];
-      facilities[key] = {
-        ...val,
-        topNotes,
-      };
+      if (isFacilityActive(val, now)) {
+        const topNotes = Array.isArray(val.topNotes)
+          ? val.topNotes
+          : val.topNote
+            ? [val.topNote]
+            : [];
+        facilities[key] = {
+          ...val,
+          topNotes,
+        };
+      }
     }
 
     // 4. Crowd computation with 15-minute freshness decay
@@ -305,7 +323,7 @@ export class StationsService {
         very_high: veryHigh,
       },
       totalVotes,
-      updatedAt: isCrowdExpired ? now.toISOString() : rawCrowd.updatedAt,
+      updatedAt: isCrowdExpired ? (rawCrowd.updatedAt ?? null) : rawCrowd.updatedAt,
     };
 
     return {
@@ -377,9 +395,13 @@ export class StationsService {
     }
 
     const now = new Date();
-    const ttlMs = TTL_MAP[dto.category] || 2 * 60 * 60 * 1000;
-    const windowStart = new Date(now.getTime() - ttlMs);
-    const expiresAt = new Date(now.getTime() + ttlMs);
+    const cooldownMs = TTL_MAP[dto.category] || 2 * 60 * 60 * 1000;
+    const stateTtlMs =
+      dto.category === ReportCategory.FACILITY
+        ? FACILITY_STATE_TTL_MS
+        : cooldownMs;
+    const windowStart = new Date(now.getTime() - cooldownMs);
+    const expiresAt = new Date(now.getTime() + stateTtlMs);
 
     return this.prisma.$transaction(async (tx) => {
       // 3. Lock and verify target issue is ACTUALLY active inside the transaction
@@ -405,7 +427,7 @@ export class StationsService {
         }
       } else if (dto.category === ReportCategory.FACILITY) {
         targetEntry = facilityState[dto.targetKey];
-        if (!targetEntry) {
+        if (!isFacilityActive(targetEntry, now)) {
           throw new NotFoundException(
             `No active facility issue found for "${dto.targetKey}" at station "${station.name}".`,
           );

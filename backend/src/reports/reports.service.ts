@@ -25,9 +25,11 @@ export type { MergedFeedCard, FeedCardType };
 const TTL_MAP: Record<ReportCategory, number> = {
   [ReportCategory.CROWD]: 15 * 60 * 1000,
   [ReportCategory.DELAY]: 45 * 60 * 1000,
-  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000,
+  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000, // Per-user anti-spam cooldown
   [ReportCategory.DISRUPTION]: 2 * 60 * 60 * 1000,
 };
+
+const FACILITY_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day state expiry
 
 function getCrowdBucket(
   subCategory: ReportSubCategory,
@@ -227,9 +229,13 @@ export class ReportsService {
     }
 
     const now = new Date();
-    const ttlMs = TTL_MAP[dto.category];
-    const windowStart = new Date(now.getTime() - ttlMs);
-    const expiresAt = new Date(now.getTime() + ttlMs);
+    const cooldownMs = TTL_MAP[dto.category];
+    const stateTtlMs =
+      dto.category === ReportCategory.FACILITY
+        ? FACILITY_STATE_TTL_MS
+        : cooldownMs;
+    const windowStart = new Date(now.getTime() - cooldownMs);
+    const expiresAt = new Date(now.getTime() + stateTtlMs);
 
     return this.prisma.$transaction(async (tx) => {
       // Lock the station's materialized status row first so concurrent reports,
@@ -388,15 +394,28 @@ export class ReportsService {
         delayState[delayKey] = currentDelay;
       } else if (dto.category === ReportCategory.FACILITY) {
         const facilityKey = dto.subCategory;
-        const currentFacility = facilityState[facilityKey] || {
-          subCategory: dto.subCategory,
-          reportCount: 0,
-          resolvedCount: 0,
-          status: 'PENDING_QUORUM',
-          topNote: null,
-          topNotes: [],
-          lastReportedAt: now.toISOString(),
-        };
+        const existingFacility = facilityState[facilityKey];
+        const isExistingActive =
+          existingFacility &&
+          (existingFacility.expiresAt
+            ? new Date(existingFacility.expiresAt) > now
+            : existingFacility.lastReportedAt
+              ? now.getTime() - new Date(existingFacility.lastReportedAt).getTime() <=
+                FACILITY_STATE_TTL_MS
+              : false);
+
+        const currentFacility = isExistingActive
+          ? existingFacility
+          : {
+              subCategory: dto.subCategory,
+              reportCount: 0,
+              resolvedCount: 0,
+              status: 'PENDING_QUORUM',
+              topNote: null,
+              topNotes: [],
+              lastReportedAt: now.toISOString(),
+              expiresAt: expiresAt.toISOString(),
+            };
 
         currentFacility.reportCount = (Number(currentFacility.reportCount) || 0) + 1;
         currentFacility.status =
@@ -406,6 +425,7 @@ export class ReportsService {
         currentFacility.topNotes = addTopNote(currentFacility.topNotes, dto.note);
         currentFacility.topNote = currentFacility.topNotes[0] || null;
         currentFacility.lastReportedAt = now.toISOString();
+        currentFacility.expiresAt = expiresAt.toISOString();
         facilityState[facilityKey] = currentFacility;
       } else if (dto.category === ReportCategory.DISRUPTION) {
         const disruptionKey = dto.subCategory;

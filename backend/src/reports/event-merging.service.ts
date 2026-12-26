@@ -535,7 +535,7 @@ export class EventMergingService {
       // Check crowd within cluster
       for (const node of cluster) {
         const ls = liveStatusByStationId.get(node.stationId);
-        if (this.isStationCrowded(ls)) {
+        if (this.isStationCrowded(ls, now)) {
           crowdStationNames.push(node.stationName);
         }
       }
@@ -562,7 +562,7 @@ export class EventMergingService {
             const nbrLs = liveStatusByStationId.get(nbrId);
 
             // 1-hop crowd absorption
-            if (hop === 0 && this.isStationCrowded(nbrLs) && nbrStation) {
+            if (hop === 0 && this.isStationCrowded(nbrLs, now) && nbrStation) {
               crowdStationNames.push(nbrStation.name);
             }
 
@@ -646,7 +646,7 @@ export class EventMergingService {
               if (new Date(ls.updatedAt) > maxUpdatedAt) {
                 maxUpdatedAt = new Date(ls.updatedAt);
               }
-              if (this.isStationCrowded(ls)) {
+              if (this.isStationCrowded(ls, now)) {
                 crowdNames.push(s.name);
               }
               const delayState = (ls.delayState as Record<string, any>) || {};
@@ -795,9 +795,16 @@ export class EventMergingService {
     return false;
   }
 
-  private isStationCrowded(ls: StationLiveStatus | undefined): boolean {
+  private isStationCrowded(
+    ls: StationLiveStatus | undefined,
+    now: Date = new Date(),
+  ): boolean {
     if (!ls) return false;
     const crowdState = (ls.crowdState as Record<string, any>) || {};
+    const updatedAt = crowdState.updatedAt ? new Date(crowdState.updatedAt) : null;
+    if (!updatedAt || now.getTime() - updatedAt.getTime() > 15 * 60 * 1000) {
+      return false;
+    }
     const high = Number(crowdState.high) || 0;
     const veryHigh = Number(crowdState.very_high) || 0;
     return high + veryHigh >= 1;

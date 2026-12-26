@@ -84,7 +84,7 @@ export enum ReportStatus {
 | :--- | :--- | :--- |
 | **`CROWD`** | 15 Minutes | If a user votes again within 15 minutes, their vote bucket is updated and the station counters are shifted (decrement old bucket, increment new bucket). Single vote per user. |
 | **`DELAY`** | 45 Minutes | Single report per user per line and destination direction within 45m. Duplicate reports return `200 OK` with `{ status: "ALREADY_REPORTED" }`. |
-| **`FACILITY`** | 2 Hours | Single report per user per facility subcategory within 2h. Duplicate reports return `200 OK` with `{ status: "ALREADY_REPORTED" }`. |
+| **`FACILITY`** | 7 Days (state expiry) / 2 Hours (per-user cooldown) | Single report per user per facility subcategory within 2h. Duplicate reports return `200 OK` with `{ status: "ALREADY_REPORTED" }`. Facility state stays active for 7 days from the last report unless cleared by 3 resolve votes. |
 | **`DISRUPTION`** | 2 Hours | Single report per user per emergency subcategory within 2h. Duplicate reports return `200 OK` with `{ status: "ALREADY_REPORTED" }`. |
 
 ### b. Quorum Consensus

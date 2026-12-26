@@ -592,7 +592,7 @@ describe('EventMergingService', () => {
         {
           stationId: 'st-gondangdia',
           station: stations[1],
-          crowdState: { high: 2 },
+          crowdState: { high: 2, updatedAt: now.toISOString() },
           delayState: {
             'Bogor Line:st-bogor': {
               majorCount: 4,
@@ -626,6 +626,70 @@ describe('EventMergingService', () => {
       expect(feed[0].downstreamImpact).toContain('Stasiun Gondangdia');
       expect(feed[0].downstreamImpact).toContain('Stasiun Cikini');
       expect(feed[0].crowdImpact).toContain('Kepadatan tinggi di Stasiun Gondangdia');
+    });
+
+    it('should ignore stale or undated crowdState when computing crowdImpact', () => {
+      const now = new Date();
+      const expires = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+      const staleUpdatedAt = new Date(now.getTime() - 20 * 60 * 1000).toISOString();
+
+      const stations: Station[] = [
+        {
+          id: 'st-juanda',
+          name: 'Stasiun Juanda',
+          isTransitHub: false,
+          supportedTypes: [TransportType.KRL],
+          lineNames: ['Bogor Line'],
+          latitude: -6.1666,
+          longitude: 106.8306,
+          validDestinations: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 'st-gondangdia',
+          name: 'Stasiun Gondangdia',
+          isTransitHub: false,
+          supportedTypes: [TransportType.KRL],
+          lineNames: ['Bogor Line'],
+          latitude: -6.1861,
+          longitude: 106.8327,
+          validDestinations: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ];
+
+      const liveStatuses: (StationLiveStatus & { station?: Station })[] = [
+        {
+          stationId: 'st-juanda',
+          station: stations[0],
+          crowdState: { very_high: 4, updatedAt: staleUpdatedAt },
+          delayState: {},
+          facilityState: {},
+          disruptionState: {
+            TRACK_INCIDENT: {
+              status: 'ACTIVE',
+              reportCount: 5,
+              expiresAt: expires,
+            },
+          },
+          updatedAt: now,
+        },
+        {
+          stationId: 'st-gondangdia',
+          station: stations[1],
+          crowdState: { high: 3 }, // missing updatedAt
+          delayState: {},
+          facilityState: {},
+          disruptionState: {},
+          updatedAt: now,
+        },
+      ];
+
+      const feed = service.synthesizeFeed(stations, liveStatuses, now);
+      expect(feed.length).toBe(1);
+      expect(feed[0].crowdImpact).toBeNull();
     });
   });
 
@@ -677,7 +741,7 @@ describe('EventMergingService', () => {
         {
           stationId: 'st-duri',
           station: stations[0],
-          crowdState: { high: 3 },
+          crowdState: { high: 3, updatedAt: now.toISOString() },
           delayState: {
             'Tangerang Line:st-tangerang': {
               lineName: 'Tangerang Line',

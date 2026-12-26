@@ -261,7 +261,16 @@ describe('StationsService', () => {
             },
           },
           facilityState: {
-            ESCALATOR: { reportCount: 3, status: 'BROKEN' },
+            ESCALATOR: {
+              reportCount: 3,
+              status: 'BROKEN',
+              lastReportedAt: new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+            },
+            LIFT: {
+              reportCount: 3,
+              status: 'BROKEN',
+              lastReportedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+            },
           },
           disruptionState: {},
           updatedAt: now,
@@ -275,6 +284,7 @@ describe('StationsService', () => {
       expect(result.delays['krl-bogor:station-bogor']).toBeDefined();
       expect(result.delays['krl-bogor:station-depok']).toBeUndefined();
       expect(result.facilities['ESCALATOR']).toBeDefined();
+      expect(result.facilities['LIFT']).toBeUndefined();
     });
 
     it('should zero out crowdState if updatedAt is older than 15 minutes', async () => {
@@ -306,6 +316,26 @@ describe('StationsService', () => {
       expect(result.crowd.breakdown.very_high).toBe(0);
       expect(result.crowd.totalVotes).toBe(0);
       expect(result.crowd.currentCrowdLevel).toBe('NORMAL');
+      expect(result.crowd.updatedAt).toBe(expiredCrowdDate);
+    });
+
+    it('should return null crowd.updatedAt when no crowd vote exists', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue({
+        ...mockStations[0],
+        validDestinations: [],
+        liveStatus: {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          delayState: {},
+          facilityState: {},
+          disruptionState: {},
+          updatedAt: new Date(),
+        },
+      });
+
+      const result = await service.getStationStatus('manggarai-1');
+      expect(result.crowd.totalVotes).toBe(0);
+      expect(result.crowd.updatedAt).toBeNull();
     });
   });
 
@@ -370,7 +400,12 @@ describe('StationsService', () => {
           stationId: 'manggarai-1',
           crowdState: {},
           facilityState: {
-            ESCALATOR: { reportCount: 1, resolvedCount: 0, status: 'PENDING_QUORUM' },
+            ESCALATOR: {
+              reportCount: 1,
+              resolvedCount: 0,
+              status: 'PENDING_QUORUM',
+              lastReportedAt: new Date().toISOString(),
+            },
           },
           delayState: {},
           disruptionState: {},
@@ -405,7 +440,12 @@ describe('StationsService', () => {
           stationId: 'manggarai-1',
           crowdState: {},
           facilityState: {
-            ESCALATOR: { reportCount: 2, resolvedCount: 2, status: 'BROKEN' },
+            ESCALATOR: {
+              reportCount: 2,
+              resolvedCount: 2,
+              status: 'BROKEN',
+              lastReportedAt: new Date().toISOString(),
+            },
           },
           delayState: {},
           disruptionState: {},
@@ -442,7 +482,12 @@ describe('StationsService', () => {
           stationId: 'manggarai-1',
           crowdState: {},
           facilityState: {
-            ESCALATOR: { reportCount: 2, resolvedCount: 0, status: 'BROKEN' },
+            ESCALATOR: {
+              reportCount: 2,
+              resolvedCount: 0,
+              status: 'BROKEN',
+              lastReportedAt: new Date().toISOString(),
+            },
           },
           delayState: {},
           disruptionState: {},
@@ -461,6 +506,34 @@ describe('StationsService', () => {
 
       expect(result.status).toBe('ALREADY_RESOLVED');
       expect(mockTx.disruptionReport.create).not.toHaveBeenCalled();
+    });
+
+    it('should throw 404 when resolving an expired facility issue', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {
+            ESCALATOR: {
+              reportCount: 3,
+              resolvedCount: 0,
+              status: 'BROKEN',
+              lastReportedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+            },
+          },
+          delayState: {},
+          disruptionState: {},
+        },
+      ]);
+
+      await expect(
+        service.resolveStationIssue('manggarai-1', 'user-123', {
+          category: 'FACILITY' as any,
+          targetKey: 'ESCALATOR',
+          ...insideCoords,
+        }),
+      ).rejects.toThrow(/No active facility issue found/);
     });
   });
 

@@ -302,7 +302,11 @@ describe('ReportsService', () => {
           crowdState: {},
           delayState: {},
           facilityState: {
-            ESCALATOR: { reportCount: 2, status: 'PENDING_QUORUM' },
+            ESCALATOR: {
+              reportCount: 2,
+              status: 'PENDING_QUORUM',
+              lastReportedAt: new Date().toISOString(),
+            },
           },
           disruptionState: {},
         },
@@ -324,6 +328,65 @@ describe('ReportsService', () => {
               ESCALATOR: expect.objectContaining({
                 reportCount: 3,
                 status: 'BROKEN',
+                expiresAt: expect.any(String),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should reset stale expired FACILITY entry (>7 days) when a new report arrives while keeping 2h cooldown', async () => {
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+      const before = Date.now();
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {},
+          facilityState: {
+            ESCALATOR: {
+              reportCount: 2,
+              resolvedCount: 2,
+              status: 'PENDING_QUORUM',
+              topNotes: ['Old note'],
+              lastReportedAt: new Date(before - 8 * 24 * 60 * 60 * 1000).toISOString(),
+            },
+          },
+          disruptionState: {},
+        },
+      ]);
+
+      await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.FACILITY,
+        subCategory: ReportSubCategory.ESCALATOR,
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+        note: 'Mati lagi',
+      });
+
+      const findFirstWhere = mockTx.disruptionReport.findFirst.mock.calls[0][0].where;
+      const cooldownDiffMs = before - new Date(findFirstWhere.createdAt.gte).getTime();
+      expect(cooldownDiffMs).toBeGreaterThanOrEqual(2 * 60 * 60 * 1000 - 1000);
+      expect(cooldownDiffMs).toBeLessThanOrEqual(2 * 60 * 60 * 1000 + 5000);
+
+      const upsertedFacility =
+        mockTx.stationLiveStatus.upsert.mock.calls[0][0].update.facilityState.ESCALATOR;
+      const expiryDiffMs = new Date(upsertedFacility.expiresAt).getTime() - before;
+      expect(expiryDiffMs).toBeGreaterThanOrEqual(7 * 24 * 60 * 60 * 1000 - 1000);
+      expect(expiryDiffMs).toBeLessThanOrEqual(7 * 24 * 60 * 60 * 1000 + 5000);
+
+      expect(mockTx.stationLiveStatus.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            facilityState: expect.objectContaining({
+              ESCALATOR: expect.objectContaining({
+                reportCount: 1,
+                resolvedCount: 0,
+                status: 'PENDING_QUORUM',
+                topNotes: ['Mati lagi'],
+                expiresAt: expect.any(String),
               }),
             }),
           }),

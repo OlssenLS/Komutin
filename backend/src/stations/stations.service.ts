@@ -4,6 +4,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { lockStationLiveStatus } from './station-live-status.lock.js';
 import { NearbyStationsDto } from './dto/nearby-stations.dto.js';
 import { CreateStationDto } from './dto/create-station.dto.js';
 import { ResolveIssueDto } from './dto/resolve-issue.dto.js';
@@ -359,51 +360,49 @@ export class StationsService {
       }
     }
 
-    // 3. Verify target issue is ACTUALLY active in StationLiveStatus
-    const liveStatus = await this.prisma.stationLiveStatus.findUnique({
-      where: { stationId },
-    });
-
-    if (!liveStatus) {
-      throw new NotFoundException(
-        `No active disruption records found for station "${station.name}".`,
-      );
-    }
-
     const now = new Date();
-    const delayState = (liveStatus.delayState as Record<string, any>) || {};
-    const facilityState = (liveStatus.facilityState as Record<string, any>) || {};
-    const disruptionState = (liveStatus.disruptionState as Record<string, any>) || {};
-
-    let targetEntry: any = null;
-    if (dto.category === ReportCategory.DELAY) {
-      targetEntry = delayState[dto.targetKey];
-      if (!targetEntry || (targetEntry.expiresAt && new Date(targetEntry.expiresAt) <= now)) {
-        throw new NotFoundException(
-          `No active delay issue found for key "${dto.targetKey}" at station "${station.name}".`,
-        );
-      }
-    } else if (dto.category === ReportCategory.FACILITY) {
-      targetEntry = facilityState[dto.targetKey];
-      if (!targetEntry) {
-        throw new NotFoundException(
-          `No active facility issue found for "${dto.targetKey}" at station "${station.name}".`,
-        );
-      }
-    } else if (dto.category === ReportCategory.DISRUPTION) {
-      targetEntry = disruptionState[dto.targetKey];
-      if (!targetEntry || (targetEntry.expiresAt && new Date(targetEntry.expiresAt) <= now)) {
-        throw new NotFoundException(
-          `No active disruption found for "${dto.targetKey}" at station "${station.name}".`,
-        );
-      }
-    }
-
     const ttlMs = TTL_MAP[dto.category] || 2 * 60 * 60 * 1000;
     const windowStart = new Date(now.getTime() - ttlMs);
     const expiresAt = new Date(now.getTime() + ttlMs);
 
     return this.prisma.$transaction(async (tx) => {
+      // 3. Lock and verify target issue is ACTUALLY active inside the transaction
+      const liveStatus = await lockStationLiveStatus(tx, stationId, false);
+
+      if (!liveStatus) {
+        throw new NotFoundException(
+          `No active disruption records found for station "${station.name}".`,
+        );
+      }
+
+      const delayState = (liveStatus.delayState as Record<string, any>) || {};
+      const facilityState = (liveStatus.facilityState as Record<string, any>) || {};
+      const disruptionState = (liveStatus.disruptionState as Record<string, any>) || {};
+
+      let targetEntry: any = null;
+      if (dto.category === ReportCategory.DELAY) {
+        targetEntry = delayState[dto.targetKey];
+        if (!targetEntry || (targetEntry.expiresAt && new Date(targetEntry.expiresAt) <= now)) {
+          throw new NotFoundException(
+            `No active delay issue found for key "${dto.targetKey}" at station "${station.name}".`,
+          );
+        }
+      } else if (dto.category === ReportCategory.FACILITY) {
+        targetEntry = facilityState[dto.targetKey];
+        if (!targetEntry) {
+          throw new NotFoundException(
+            `No active facility issue found for "${dto.targetKey}" at station "${station.name}".`,
+          );
+        }
+      } else if (dto.category === ReportCategory.DISRUPTION) {
+        targetEntry = disruptionState[dto.targetKey];
+        if (!targetEntry || (targetEntry.expiresAt && new Date(targetEntry.expiresAt) <= now)) {
+          throw new NotFoundException(
+            `No active disruption found for "${dto.targetKey}" at station "${station.name}".`,
+          );
+        }
+      }
+
       // 4. Idempotency check: 1 resolution per userId per target window
       const resolutionWhere: any = {
         userId,

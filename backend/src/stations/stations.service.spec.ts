@@ -69,6 +69,8 @@ describe('StationsService', () => {
     vi.clearAllMocks();
 
     mockTx = {
+      $executeRaw: vi.fn().mockResolvedValue(0),
+      $queryRaw: vi.fn().mockResolvedValue([]),
       disruptionReport: {
         findFirst: vi.fn(),
         create: vi.fn().mockResolvedValue({}),
@@ -321,12 +323,15 @@ describe('StationsService', () => {
 
     it('should throw 404 when target issue is not active', async () => {
       mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
-      mockPrismaService.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'manggarai-1',
-        facilityState: {},
-        delayState: {},
-        disruptionState: {},
-      });
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {},
+          delayState: {},
+          disruptionState: {},
+        },
+      ]);
 
       await expect(
         service.resolveStationIssue('manggarai-1', 'user-123', {
@@ -334,18 +339,22 @@ describe('StationsService', () => {
           targetKey: 'ESCALATOR',
         }),
       ).rejects.toThrow(/No active facility issue found/);
+      expect(mockTx.$executeRaw).not.toHaveBeenCalled();
     });
 
     it('should increment resolvedCount and clear active entry once threshold reached', async () => {
       mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
-      mockPrismaService.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'manggarai-1',
-        facilityState: {
-          ESCALATOR: { reportCount: 2, resolvedCount: 1, status: 'BROKEN' },
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {
+            ESCALATOR: { reportCount: 2, resolvedCount: 1, status: 'BROKEN' },
+          },
+          delayState: {},
+          disruptionState: {},
         },
-        delayState: {},
-        disruptionState: {},
-      });
+      ]);
       mockTx.disruptionReport.findFirst.mockResolvedValue(null);
 
       const result = await service.resolveStationIssue('manggarai-1', 'user-123', {
@@ -355,6 +364,8 @@ describe('StationsService', () => {
 
       expect(result.status).toBe('SUCCESS');
       expect(result.cleared).toBe(true);
+      expect(mockTx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(mockTx.$queryRaw.mock.calls[0][0].join(' ')).toContain('FOR UPDATE');
       expect(mockTx.disruptionReport.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -366,14 +377,17 @@ describe('StationsService', () => {
 
     it('should reject duplicate resolution within active window', async () => {
       mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
-      mockPrismaService.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'manggarai-1',
-        facilityState: {
-          ESCALATOR: { reportCount: 2, resolvedCount: 0, status: 'BROKEN' },
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {
+            ESCALATOR: { reportCount: 2, resolvedCount: 0, status: 'BROKEN' },
+          },
+          delayState: {},
+          disruptionState: {},
         },
-        delayState: {},
-        disruptionState: {},
-      });
+      ]);
       mockTx.disruptionReport.findFirst.mockResolvedValue({
         id: 'res-1',
         isResolution: true,

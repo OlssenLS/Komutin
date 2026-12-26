@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StationsService } from '../stations/stations.service.js';
+import { lockStationLiveStatus } from '../stations/station-live-status.lock.js';
 import { EventMergingService, MergedFeedCard, FeedCardType } from './event-merging.service.js';
 import {
   CreateReportDto,
@@ -231,6 +232,10 @@ export class ReportsService {
     const expiresAt = new Date(now.getTime() + ttlMs);
 
     return this.prisma.$transaction(async (tx) => {
+      // Lock the station's materialized status row first so concurrent reports,
+      // crowd vote shifts, and resolutions are serialized per station.
+      const liveStatus = await lockStationLiveStatus(tx, dto.stationId, true);
+
       // 4. Idempotency & Anti-Spam check
       const whereClause: any = {
         userId,
@@ -270,10 +275,6 @@ export class ReportsService {
               userLongitude: dto.userLongitude,
               expiresAt,
             },
-          });
-
-          const liveStatus = await tx.stationLiveStatus.findUnique({
-            where: { stationId: dto.stationId },
           });
 
           const crowdState = (liveStatus?.crowdState as Record<string, any>) || {
@@ -341,11 +342,7 @@ export class ReportsService {
         },
       });
 
-      // 6. Materialize into StationLiveStatus with standardized topNotes[]
-      const liveStatus = await tx.stationLiveStatus.findUnique({
-        where: { stationId: dto.stationId },
-      });
-
+      // 6. Materialize into StationLiveStatus with standardized topNotes[] (using locked row)
       const crowdState = (liveStatus?.crowdState as Record<string, any>) || {
         low: 0,
         medium: 0,

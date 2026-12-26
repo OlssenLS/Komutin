@@ -74,6 +74,16 @@ describe('ReportsService', () => {
     vi.clearAllMocks();
 
     mockTx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {},
+          facilityState: {},
+          disruptionState: {},
+        },
+      ]),
       disruptionReport: {
         findFirst: vi.fn(),
         create: vi.fn().mockResolvedValue(mockReport),
@@ -252,10 +262,15 @@ describe('ReportsService', () => {
         subCategory: ReportSubCategory.LOW,
       };
       mockTx.disruptionReport.findFirst.mockResolvedValue(existingCrowdReport);
-      mockTx.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'station-manggarai',
-        crowdState: { low: 1, medium: 0, high: 0, very_high: 0 },
-      });
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: { low: 1, medium: 0, high: 0, very_high: 0 },
+          delayState: {},
+          facilityState: {},
+          disruptionState: {},
+        },
+      ]);
 
       const result = await service.createReport('user-456', {
         stationId: 'station-manggarai',
@@ -281,12 +296,17 @@ describe('ReportsService', () => {
 
     it('should flip FACILITY to BROKEN when reportCount reaches 3', async () => {
       mockTx.disruptionReport.findFirst.mockResolvedValue(null);
-      mockTx.stationLiveStatus.findUnique.mockResolvedValue({
-        stationId: 'station-manggarai',
-        facilityState: {
-          ESCALATOR: { reportCount: 2, status: 'PENDING_QUORUM' },
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {},
+          facilityState: {
+            ESCALATOR: { reportCount: 2, status: 'PENDING_QUORUM' },
+          },
+          disruptionState: {},
         },
-      });
+      ]);
 
       await service.createReport('user-456', {
         stationId: 'station-manggarai',
@@ -309,6 +329,25 @@ describe('ReportsService', () => {
           }),
         }),
       );
+    });
+
+    it('should ensure row exists and acquire FOR UPDATE lock before reading/writing StationLiveStatus', async () => {
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+
+      await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.CROWD,
+        subCategory: ReportSubCategory.NORMAL,
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+      });
+
+      expect(mockTx.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(mockTx.$queryRaw).toHaveBeenCalledTimes(1);
+      const executeSql = mockTx.$executeRaw.mock.calls[0][0].join(' ');
+      const querySql = mockTx.$queryRaw.mock.calls[0][0].join(' ');
+      expect(executeSql).toContain('ON CONFLICT ("stationId") DO NOTHING');
+      expect(querySql).toContain('FOR UPDATE');
     });
   });
 

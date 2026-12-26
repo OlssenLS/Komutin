@@ -112,9 +112,10 @@ export enum ReportStatus {
 ---
 
 ### A. Submit a Live Disruption Report
-- **Method & Route**: `POST /report`
+- **Method & Route**: `POST /reports` (alias: `POST /report`)
 - **Auth**: Required (`JwtAuthGuard`)
-- **Geofence Check**: User coordinates must be within **500 meters** of the station; otherwise returns `400 Bad Request`.
+- **Geofence Check**: Independently re-validates `userLatitude` / `userLongitude` against the submitted `stationId` coordinates using Haversine. Distance must be `<= 500m`; otherwise returns `400 Bad Request`.
+- **Body Field Names**: Uses `userLatitude` and `userLongitude` (not `userLat` / `userLng`). Unknown keys are rejected (`forbidNonWhitelisted: true`).
 
 #### Request Body (`CreateReportDto`)
 ```json
@@ -137,7 +138,7 @@ export enum ReportStatus {
 - **`FACILITY`**: Requires facility `subCategory` (`ESCALATOR`, `LIFT`, `TAP_IN_OUT_GATE`, `TOILET`).
 - **`DISRUPTION`**: Requires disruption `subCategory`. Optional `isSkippedOrClosed: true` flags train bypasses.
 
-#### Success Responses
+#### Success Responses (`200 OK`)
 1. **Fresh Report**:
    ```json
    {
@@ -153,9 +154,12 @@ export enum ReportStatus {
        "destinationStationId": "cmw4tswml000nvpj4v0r3196m",
        "isSkippedOrClosed": false,
        "isResolution": false,
+       "userLatitude": -6.186,
+       "userLongitude": 106.8326,
        "status": "ACTIVE",
        "expiresAt": "2026-11-12T16:00:00.000Z",
-       "createdAt": "2026-11-12T15:15:00.000Z"
+       "createdAt": "2026-11-12T15:15:00.000Z",
+       "updatedAt": "2026-11-12T15:15:00.000Z"
      }
    }
    ```
@@ -174,6 +178,78 @@ export enum ReportStatus {
      "message": "You have already submitted an active delay report for this target."
    }
    ```
+
+#### Geofence Error Response (`400 Bad Request`)
+```json
+{
+  "message": "You are outside the required 500m radius of station \"Stasiun Gondangdia\" (1245.6m away). Live reports can only be submitted within station radius.",
+  "error": "Bad Request",
+  "statusCode": 400
+}
+```
+
+---
+
+### A2. Nearby Station Lookup (`POST /stations/nearby`) & Station Cache (`GET /stations`)
+- **Nearby Lookup Route**: **`POST /stations/nearby`** *(not `GET` — `GET /stations/nearby` hits `GET /stations/:id` and returns `404`)*
+- **Auth**: None (Public)
+- **Request Body (`NearbyStationsDto`)**:
+  - `latitude`: number, required (`-90` to `90`) — *not `lat`*
+  - `longitude`: number, required (`-180` to `180`) — *not `lng`*
+  - `radius`: number, optional (`1` to `50000`, default **`500`** meters)
+- **Behavior**: Loads all stations, computes Haversine distance (`distanceMeters`, rounded to 1 decimal), sorts closest-first, and returns **both**:
+  - `closestStation`: Single closest station across all stations (even if outside `radius`), or `null` if DB is empty.
+  - `nearbyStations`: Array of all stations with `distanceMeters <= radius`.
+
+```json
+{
+  "latitude": -6.186,
+  "longitude": 106.8326,
+  "radius": 500
+}
+```
+
+#### Success Response (`200 OK`)
+```json
+{
+  "isWithinStationRadius": true,
+  "radiusMeters": 500,
+  "userLocation": {
+    "latitude": -6.186,
+    "longitude": 106.8326
+  },
+  "closestStation": {
+    "id": "cmw4tswkz0005vpj4cngldh1x",
+    "name": "Stasiun Gondangdia",
+    "isTransitHub": false,
+    "supportedTypes": ["KRL"],
+    "lineNames": ["Bogor Line"],
+    "latitude": -6.186,
+    "longitude": 106.8326,
+    "validDestinations": [],
+    "createdAt": "2026-11-06T10:22:47.027Z",
+    "updatedAt": "2026-11-12T03:58:50.130Z",
+    "distanceMeters": 0
+  },
+  "nearbyStations": [
+    {
+      "id": "cmw4tswkz0005vpj4cngldh1x",
+      "name": "Stasiun Gondangdia",
+      "isTransitHub": false,
+      "supportedTypes": ["KRL"],
+      "lineNames": ["Bogor Line"],
+      "latitude": -6.186,
+      "longitude": 106.8326,
+      "validDestinations": [],
+      "createdAt": "2026-11-06T10:22:47.027Z",
+      "updatedAt": "2026-11-12T03:58:50.130Z",
+      "distanceMeters": 0
+    }
+  ]
+}
+```
+
+- **Full List Route**: `GET /stations` (Public) — returns the full array of `Station` records sorted by `name` ascending (same station object fields, without `distanceMeters`). Prefer caching this once on app startup and performing local 500m Haversine checks in Flutter instead of calling `POST /stations/nearby` repeatedly.
 
 ---
 
@@ -323,6 +399,12 @@ export enum ReportStatus {
 ## 5. Flutter Integration Flow
 
 ```
+[ App Startup ]
+           │
+           └── 0. Cache Station Directory (Recommended):
+                  └── Call GET /stations once on startup and store locally
+                      (Avoids repeated DB full-scans by POST /stations/nearby)
+
 [ Commuter at Station / Checking Line ]
            │
            ├── 1. Get Live Station View:
@@ -331,9 +413,12 @@ export enum ReportStatus {
            │          ├── Display Directional Delays by Terminus (Bogor Line -> Stasiun Bogor)
            │          └── Display Broken Facilities with topNotes
            │
-           ├── 2. User Submits Report:
-           │      ├── Ensure device GPS is within 500m
-           │      └── Call POST /report with coordinates & category payload
+           ├── 2. User Taps Report (Client-Side UX Gate):
+           │      ├── Compute Haversine distance locally against cached GET /stations (<= 500m)
+           │      │   (Fallback if cache unavailable: call POST /stations/nearby once)
+           │      └── Call POST /reports (alias: /report) with userLatitude, userLongitude, & payload
+           │          ├── Server independently re-validates 500m Haversine
+           │          └── Handle 400 Bad Request gracefully (e.g. GPS drift outside 500m)
            │
            ├── 3. User Confirms Issue Normal ("Sudah Normal"):
            │      └── Call POST /stations/:id/resolve
@@ -356,13 +441,13 @@ export enum ReportStatus {
 | **Auth** | `POST` | `/auth/refresh` | Public | Refresh expired access token |
 | **Auth** | `POST` | `/auth/logout` | JWT | Invalidate refresh token session |
 | **Auth** | `GET` | `/auth/me` | JWT | Fetch authenticated commuter profile |
-| **Stations** | `POST` | `/stations/nearby` | Public | Query stations within radius ($500\text{m}$) of GPS |
-| **Stations** | `GET` | `/stations` | Public | List all 115 transit stations across Jabodetabek |
+| **Stations** | `POST` | `/stations/nearby` | Public | Query stations within radius (default `500m`, max `50000m`) of GPS body `{ latitude, longitude, radius? }` — *no `GET` route* |
+| **Stations** | `GET` | `/stations` | Public | List all transit stations across Jabodetabek |
 | **Stations** | `GET` | `/stations/:id` | Public | **Canonical Station Profile**: Metadata (`validDestinations`) + live status (`crowd`, `delays`, `facilities`, `disruptions`) |
 | **Stations** | `POST` | `/stations/:id/resolve` | JWT | **Symmetric Resolution**: Vote issue resolved ("Sudah Normal") with quorum threshold |
 | **Stations** | `GET` | `/stations/:id/reports` | Public | Station audit log history of reports |
 | **Stations** | `POST` | `/stations` | JWT/Admin | Create new station (admin) |
-| **Report** | `POST` | `/report` | JWT | **Atomic Write Engine**: Submit report with 500m geofence, anti-spam TTL, quorum, & materialization |
+| **Report** | `POST` | `/reports` (alias: `/report`) | JWT | **Atomic Write Engine**: Submit report with server-side 500m Haversine geofence, anti-spam TTL, quorum, & materialization |
 | **Report** | `GET` | `/report/feed/global` | Public | **Active Alerts Feed**: Global ticker banner of active emergencies, closures, and disruptions |
 | **Report** | `GET` | `/report` | Public | Query raw disruption report audit logs (optional filters: stationId, category, status) |
 | **Report** | `GET` | `/report/:id` | Public | Fetch a single disruption report audit log row by ID |

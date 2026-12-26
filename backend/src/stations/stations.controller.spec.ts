@@ -1,7 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { StationsController } from './stations.controller.js';
 import { StationsService } from './stations.service.js';
-import { ReportCategory, TransportType } from '@prisma/client';
+import { ReportCategory, Role, TransportType } from '@prisma/client';
+import { GUARDS_METADATA } from '@nestjs/common/constants.js';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator.js';
 
 describe('StationsController', () => {
   let controller: StationsController;
@@ -115,6 +119,20 @@ describe('StationsController', () => {
   });
 
   describe('create', () => {
+    it('should be protected by JwtAuthGuard, RolesGuard, and Role.ADMIN', () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        StationsController.prototype.create,
+      );
+      const roles = Reflect.getMetadata(
+        ROLES_KEY,
+        StationsController.prototype.create,
+      );
+
+      expect(guards).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(roles).toEqual([Role.ADMIN]);
+    });
+
     it('should delegate to stationsService.create', async () => {
       const dto = {
         name: 'Stasiun Juanda',

@@ -78,6 +78,8 @@ describe('StationsController', () => {
       const dto = {
         category: ReportCategory.FACILITY,
         targetKey: 'ESCALATOR',
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
       };
       const expectedResult = {
         status: 'SUCCESS',

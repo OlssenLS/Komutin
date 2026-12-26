@@ -172,6 +172,7 @@ Geofence Rejection (`400 Bad Request` when `distanceMeters > 500`):
 ```
 
 ### D. Vote Issue Resolved
+Requires `userLatitude` and `userLongitude` within 500m of the station. An issue only clears after **3** distinct resolution votes.
 ```http
 POST /stations/:id/resolve
 Authorization: Bearer <access_token>
@@ -179,7 +180,9 @@ Content-Type: application/json
 
 {
   "category": "FACILITY",
-  "targetKey": "ESCALATOR"
+  "targetKey": "ESCALATOR",
+  "userLatitude": -6.2099,
+  "userLongitude": 106.8502
 }
 ```
 

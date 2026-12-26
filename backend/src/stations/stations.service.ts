@@ -331,12 +331,28 @@ export class StationsService {
   /**
    * POST /stations/:id/resolve
    * Symmetric Resolution Endpoint:
-   * Returns 400 for invalid category / targetKey format.
+   * Returns 400 for invalid category / targetKey format or outside 500m geofence.
    * Returns 404 if station or target issue is not currently active.
-   * Enforces 1 resolution per userId per target window.
+   * Enforces 1 resolution per userId per target window and requires 3-user quorum to clear.
    */
   async resolveStationIssue(stationId: string, userId: string, dto: ResolveIssueDto) {
     const station = await this.findOne(stationId);
+
+    const MAX_GEOFENCE_METERS = 500;
+    const RESOLUTION_QUORUM = 3;
+
+    // 0. 500m Haversine Geofence Check
+    const distanceMeters = this.calculateHaversineDistanceMeters(
+      dto.userLatitude,
+      dto.userLongitude,
+      station.latitude,
+      station.longitude,
+    );
+    if (distanceMeters > MAX_GEOFENCE_METERS) {
+      throw new BadRequestException(
+        `You are outside the required 500m radius of station "${station.name}" (${distanceMeters}m away). Issues can only be resolved within station radius.`,
+      );
+    }
 
     // 1. CROWD cannot be manually resolved
     if (dto.category === ReportCategory.CROWD) {
@@ -455,25 +471,23 @@ export class StationsService {
           subCategory,
           lineId,
           destinationStationId,
+          userLatitude: dto.userLatitude,
+          userLongitude: dto.userLongitude,
           isResolution: true,
           status: ReportStatus.RESOLVED,
           expiresAt,
         },
       });
 
-      // 6. Update materialized StationLiveStatus
+      // 6. Update materialized StationLiveStatus (strict 3-vote quorum to clear)
       let cleared = false;
 
       if (dto.category === ReportCategory.DELAY) {
         const entry = delayState[dto.targetKey];
         if (entry) {
           entry.resolvedCount = (Number(entry.resolvedCount) || 0) + 1;
-          const totalReports =
-            (Number(entry.minorCount) || 0) +
-            (Number(entry.mediumCount) || 0) +
-            (Number(entry.majorCount) || 0);
 
-          if (entry.resolvedCount >= 3 || entry.resolvedCount >= totalReports) {
+          if (entry.resolvedCount >= RESOLUTION_QUORUM) {
             delete delayState[dto.targetKey];
             cleared = true;
           } else {
@@ -484,9 +498,8 @@ export class StationsService {
         const entry = facilityState[dto.targetKey];
         if (entry) {
           entry.resolvedCount = (Number(entry.resolvedCount) || 0) + 1;
-          const reportCount = Number(entry.reportCount) || 0;
 
-          if (entry.resolvedCount >= 3 || entry.resolvedCount >= reportCount) {
+          if (entry.resolvedCount >= RESOLUTION_QUORUM) {
             delete facilityState[dto.targetKey];
             cleared = true;
           } else {
@@ -497,9 +510,8 @@ export class StationsService {
         const entry = disruptionState[dto.targetKey];
         if (entry) {
           entry.resolvedCount = (Number(entry.resolvedCount) || 0) + 1;
-          const reportCount = Number(entry.reportCount) || 0;
 
-          if (entry.resolvedCount >= 3 || entry.resolvedCount >= reportCount) {
+          if (entry.resolvedCount >= RESOLUTION_QUORUM) {
             delete disruptionState[dto.targetKey];
             cleared = true;
           } else {

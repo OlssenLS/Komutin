@@ -310,6 +310,25 @@ describe('StationsService', () => {
   });
 
   describe('resolveStationIssue', () => {
+    const insideCoords = {
+      userLatitude: -6.2099,
+      userLongitude: 106.8497,
+    };
+
+    it('should reject with 400 when user is farther than 500m from station', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+
+      await expect(
+        service.resolveStationIssue('manggarai-1', 'user-123', {
+          category: 'FACILITY' as any,
+          targetKey: 'ESCALATOR',
+          userLatitude: -6.22,
+          userLongitude: 106.86,
+        }),
+      ).rejects.toThrow(/outside the required 500m radius/);
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+    });
+
     it('should throw 400 when attempting to resolve CROWD category', async () => {
       mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
 
@@ -317,6 +336,7 @@ describe('StationsService', () => {
         service.resolveStationIssue('manggarai-1', 'user-123', {
           category: 'CROWD' as any,
           targetKey: 'HIGH',
+          ...insideCoords,
         }),
       ).rejects.toThrow(/CROWD reports cannot be resolved/);
     });
@@ -337,19 +357,20 @@ describe('StationsService', () => {
         service.resolveStationIssue('manggarai-1', 'user-123', {
           category: 'FACILITY' as any,
           targetKey: 'ESCALATOR',
+          ...insideCoords,
         }),
       ).rejects.toThrow(/No active facility issue found/);
       expect(mockTx.$executeRaw).not.toHaveBeenCalled();
     });
 
-    it('should increment resolvedCount and clear active entry once threshold reached', async () => {
+    it('should not clear a 1-report issue before reaching 3 resolution votes', async () => {
       mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
       mockTx.$queryRaw.mockResolvedValueOnce([
         {
           stationId: 'manggarai-1',
           crowdState: {},
           facilityState: {
-            ESCALATOR: { reportCount: 2, resolvedCount: 1, status: 'BROKEN' },
+            ESCALATOR: { reportCount: 1, resolvedCount: 0, status: 'PENDING_QUORUM' },
           },
           delayState: {},
           disruptionState: {},
@@ -360,9 +381,46 @@ describe('StationsService', () => {
       const result = await service.resolveStationIssue('manggarai-1', 'user-123', {
         category: 'FACILITY' as any,
         targetKey: 'ESCALATOR',
+        ...insideCoords,
       });
 
       expect(result.status).toBe('SUCCESS');
+      expect(result.action).toBe('VOTED_NORMAL');
+      expect(result.cleared).toBe(false);
+      expect(mockTx.stationLiveStatus.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            facilityState: expect.objectContaining({
+              ESCALATOR: expect.objectContaining({ resolvedCount: 1 }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should clear active entry only once resolvedCount reaches 3', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          facilityState: {
+            ESCALATOR: { reportCount: 2, resolvedCount: 2, status: 'BROKEN' },
+          },
+          delayState: {},
+          disruptionState: {},
+        },
+      ]);
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+
+      const result = await service.resolveStationIssue('manggarai-1', 'user-123', {
+        category: 'FACILITY' as any,
+        targetKey: 'ESCALATOR',
+        ...insideCoords,
+      });
+
+      expect(result.status).toBe('SUCCESS');
+      expect(result.action).toBe('CLEARED');
       expect(result.cleared).toBe(true);
       expect(mockTx.$queryRaw).toHaveBeenCalledTimes(1);
       expect(mockTx.$queryRaw.mock.calls[0][0].join(' ')).toContain('FOR UPDATE');
@@ -370,6 +428,8 @@ describe('StationsService', () => {
         expect.objectContaining({
           data: expect.objectContaining({
             isResolution: true,
+            userLatitude: insideCoords.userLatitude,
+            userLongitude: insideCoords.userLongitude,
           }),
         }),
       );
@@ -396,6 +456,7 @@ describe('StationsService', () => {
       const result = await service.resolveStationIssue('manggarai-1', 'user-123', {
         category: 'FACILITY' as any,
         targetKey: 'ESCALATOR',
+        ...insideCoords,
       });
 
       expect(result.status).toBe('ALREADY_RESOLVED');

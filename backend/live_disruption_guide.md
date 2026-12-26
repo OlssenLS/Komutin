@@ -321,12 +321,16 @@ export enum ReportStatus {
 - **Method & Route**: `POST /stations/:id/resolve`
 - **Auth**: Required (`JwtAuthGuard`)
 - **Path Parameter**: `id` - Station ID
+- **Geofence**: Requires `userLatitude` and `userLongitude` within **500m** of the station; otherwise returns `400 Bad Request`.
+- **Quorum**: Clears an issue only when `resolvedCount >= 3` distinct votes.
 
 #### Request Body (`ResolveIssueDto`)
 ```json
 {
   "category": "FACILITY",
-  "targetKey": "ESCALATOR"
+  "targetKey": "ESCALATOR",
+  "userLatitude": -6.186,
+  "userLongitude": 106.8326
 }
 ```
 *Note on `targetKey`*:
@@ -361,7 +365,7 @@ export enum ReportStatus {
    ```
 
 #### Error Responses
-- **`400 Bad Request`**: Sent if `category === 'CROWD'` or invalid subcategory enum.
+- **`400 Bad Request`**: Sent if outside 500m radius, `category === 'CROWD'`, or invalid subcategory enum.
 - **`404 Not Found`**: Sent if the station or target issue is not currently active in `StationLiveStatus`.
 
 ---

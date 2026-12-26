@@ -1,4 +1,5 @@
-import { IsEnum, IsNotEmpty, IsString } from 'class-validator';
+import { IsEnum, IsNotEmpty, IsNumber, IsString, Max, Min } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ReportCategory } from '@prisma/client';
 
 export class ResolveIssueDto {
@@ -10,4 +11,16 @@ export class ResolveIssueDto {
   @IsString()
   @IsNotEmpty()
   targetKey: string;
+
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  @Type(() => Number)
+  userLatitude: number;
+
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  @Type(() => Number)
+  userLongitude: number;
 }

@@ -87,8 +87,10 @@ describe('ReportsService', () => {
       ]),
       disruptionReport: {
         findFirst: vi.fn(),
+        findMany: vi.fn().mockResolvedValue([]),
         create: vi.fn().mockResolvedValue(mockReport),
         update: vi.fn().mockResolvedValue(mockReport),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
       },
       stationLiveStatus: {
         findUnique: vi.fn().mockResolvedValue(null),
@@ -347,6 +349,142 @@ describe('ReportsService', () => {
                 isSkippedOrClosed: false,
                 affectedLineIds: ['Bogor Line'],
                 topNotes: ['Genangan baru'],
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should reject invalid lineName on DISRUPTION', async () => {
+      await expect(
+        service.createReport('user-456', {
+          stationId: 'station-manggarai',
+          category: ReportCategory.DISRUPTION,
+          subCategory: ReportSubCategory.TRACK_INCIDENT,
+          lineName: 'fake-line',
+          userLatitude: -6.2099,
+          userLongitude: 106.8497,
+        }),
+      ).rejects.toThrow(/does not serve line/);
+    });
+
+    it('should auto-set isSkippedOrClosed=true for STATION_CLOSED even if omitted', async () => {
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+      mockTx.disruptionReport.create.mockResolvedValueOnce({
+        ...mockReport,
+        id: 'closed-1',
+        category: ReportCategory.DISRUPTION,
+        subCategory: ReportSubCategory.STATION_CLOSED,
+        isSkippedOrClosed: true,
+        status: ReportStatus.PENDING_QUORUM,
+      });
+
+      await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.DISRUPTION,
+        subCategory: ReportSubCategory.STATION_CLOSED,
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+      });
+
+      expect(mockTx.disruptionReport.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ isSkippedOrClosed: true }),
+        }),
+      );
+      expect(mockTx.stationLiveStatus.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            disruptionState: expect.objectContaining({
+              STATION_CLOSED: expect.objectContaining({
+                isSkippedOrClosed: true,
+                reportCount: 1,
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should require 3 votes for isSkippedOrClosed on non-STATION_CLOSED disruption and promote PENDING_QUORUM rows to ACTIVE on quorum', async () => {
+      const now = new Date();
+      const startedAt = new Date(now.getTime() - 30 * 60 * 1000).toISOString();
+      const futureExp = new Date(now.getTime() + 90 * 60 * 1000);
+
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+      mockTx.disruptionReport.create.mockResolvedValueOnce({
+        ...mockReport,
+        id: 'dis-3',
+        category: ReportCategory.DISRUPTION,
+        subCategory: ReportSubCategory.FLOOD_WEATHER,
+        isSkippedOrClosed: true,
+        status: ReportStatus.PENDING_QUORUM,
+      });
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {},
+          facilityState: {},
+          disruptionState: {
+            FLOOD_WEATHER: {
+              subCategory: ReportSubCategory.FLOOD_WEATHER,
+              reportCount: 2,
+              resolvedCount: 0,
+              status: 'PENDING_QUORUM',
+              isSkippedOrClosed: false,
+              affectedLineIds: ['Bogor Line'],
+              topNotes: ['Banjir'],
+              startedAt,
+              expiresAt: futureExp.toISOString(),
+            },
+          },
+        },
+      ]);
+      // Only 1 earlier report had isSkippedOrClosed: true -> total 2/3 (not quorum yet for flag),
+      // while total reportCount reaches 3 -> status flips to ACTIVE and rows are promoted.
+      mockTx.disruptionReport.findMany.mockResolvedValueOnce([
+        {
+          id: 'dis-1',
+          status: ReportStatus.PENDING_QUORUM,
+          isSkippedOrClosed: true,
+          expiresAt: futureExp,
+          lineId: 'Bogor Line',
+        },
+        {
+          id: 'dis-2',
+          status: ReportStatus.PENDING_QUORUM,
+          isSkippedOrClosed: false,
+          expiresAt: futureExp,
+          lineId: 'Cikarang Line',
+        },
+      ]);
+
+      const result = await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.DISRUPTION,
+        subCategory: ReportSubCategory.FLOOD_WEATHER,
+        lineName: 'krl-bogor',
+        isSkippedOrClosed: true,
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+      });
+
+      expect(result.report?.status).toBe(ReportStatus.ACTIVE);
+      expect(mockTx.disruptionReport.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['dis-1', 'dis-2', 'dis-3'] } },
+        data: { status: ReportStatus.ACTIVE },
+      });
+      expect(mockTx.stationLiveStatus.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            disruptionState: expect.objectContaining({
+              FLOOD_WEATHER: expect.objectContaining({
+                reportCount: 3,
+                status: 'ACTIVE',
+                isSkippedOrClosed: false,
+                affectedLineIds: ['Bogor Line', 'Cikarang Line'],
               }),
             }),
           }),

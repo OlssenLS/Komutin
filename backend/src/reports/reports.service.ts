@@ -156,6 +156,17 @@ export class ReportsService {
     const lineInput = matchedStationLine ?? rawLineInput;
     let validatedDestStation: any = null;
 
+    if (
+      dto.category === ReportCategory.DISRUPTION &&
+      rawLineInput &&
+      stationLines.length > 0 &&
+      !matchedStationLine
+    ) {
+      throw new BadRequestException(
+        `Station "${station.name}" does not serve line "${rawLineInput}". Served lines: ${stationLines.join(', ')}`,
+      );
+    }
+
     if (dto.category === ReportCategory.DELAY) {
       if (!dto.destinationStationId || !dto.destinationStationId.trim()) {
         throw new BadRequestException(
@@ -332,7 +343,13 @@ export class ReportsService {
           ? ReportStatus.PENDING_QUORUM
           : ReportStatus.ACTIVE;
 
-      const newReport = await tx.disruptionReport.create({
+      const isSkippedOrClosedReport =
+        dto.category === ReportCategory.DISRUPTION &&
+        dto.subCategory === ReportSubCategory.STATION_CLOSED
+          ? true
+          : (dto.isSkippedOrClosed ?? false);
+
+      let newReport = await tx.disruptionReport.create({
         data: {
           userId,
           stationId: dto.stationId,
@@ -341,7 +358,7 @@ export class ReportsService {
           note: dto.note?.trim() || null,
           lineId: lineInput,
           destinationStationId: dto.destinationStationId?.trim() || null,
-          isSkippedOrClosed: dto.isSkippedOrClosed ?? false,
+          isSkippedOrClosed: isSkippedOrClosedReport,
           isResolution: false,
           userLatitude: dto.userLatitude,
           userLongitude: dto.userLongitude,
@@ -441,7 +458,84 @@ export class ReportsService {
           existingDisruption?.expiresAt &&
           new Date(existingDisruption.expiresAt) > now;
 
-        const currentDisruption = isExistingDisruptionActive
+        // Rolling 2h window: count only non-expired reports belonging to this incident window.
+        // If starting fresh (expired or previously cleared), seed strictly from this new report.
+        const windowRows = isExistingDisruptionActive
+          ? await tx.disruptionReport.findMany({
+              where: {
+                stationId: dto.stationId,
+                category: ReportCategory.DISRUPTION,
+                subCategory: dto.subCategory,
+                isResolution: false,
+                expiresAt: { gt: now },
+                ...(existingDisruption.startedAt
+                  ? { createdAt: { gte: new Date(existingDisruption.startedAt) } }
+                  : {}),
+              },
+              select: {
+                id: true,
+                status: true,
+                isSkippedOrClosed: true,
+                expiresAt: true,
+                lineId: true,
+              },
+            })
+          : [
+              {
+                id: newReport.id,
+                status: newReport.status,
+                isSkippedOrClosed: isSkippedOrClosedReport,
+                expiresAt,
+                lineId: lineInput,
+              },
+            ];
+
+        // Ensure the newly created report is always represented even if DB mocks omit it
+        if (
+          isExistingDisruptionActive &&
+          !windowRows.some((r) => r.id === newReport.id)
+        ) {
+          windowRows.push({
+            id: newReport.id,
+            status: newReport.status,
+            isSkippedOrClosed: isSkippedOrClosedReport,
+            expiresAt,
+            lineId: lineInput,
+          });
+        }
+
+        const reportCount = windowRows.length;
+        const isQuorumReached = reportCount >= 3;
+        const skippedCount = windowRows.filter((r) => r.isSkippedOrClosed).length;
+        const affectedLineIds = Array.from(
+          new Set(
+            windowRows
+              .map((r) => r.lineId)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+        const latestExpiresAt = new Date(
+          Math.max(...windowRows.map((r) => new Date(r.expiresAt).getTime())),
+        );
+
+        // Promote PENDING_QUORUM audit rows to ACTIVE once quorum is reached
+        if (isQuorumReached) {
+          const pendingIds = windowRows
+            .filter((r) => r.status === ReportStatus.PENDING_QUORUM)
+            .map((r) => r.id);
+
+          if (pendingIds.length > 0) {
+            await tx.disruptionReport.updateMany({
+              where: { id: { in: pendingIds } },
+              data: { status: ReportStatus.ACTIVE },
+            });
+            if (pendingIds.includes(newReport.id)) {
+              newReport = { ...newReport, status: ReportStatus.ACTIVE };
+            }
+          }
+        }
+
+        const baseDisruption = isExistingDisruptionActive
           ? existingDisruption
           : {
               subCategory: dto.subCategory,
@@ -453,32 +547,21 @@ export class ReportsService {
               topNote: null,
               topNotes: [],
               startedAt: now.toISOString(),
-              expiresAt: expiresAt.toISOString(),
+              expiresAt: latestExpiresAt.toISOString(),
             };
 
-        currentDisruption.reportCount =
-          (Number(currentDisruption.reportCount) || 0) + 1;
-
-        if (dto.isSkippedOrClosed) {
-          currentDisruption.isSkippedOrClosed = true;
-        }
-
-        if (lineInput) {
-          const lines: string[] = Array.isArray(currentDisruption.affectedLineIds)
-            ? currentDisruption.affectedLineIds
-            : [];
-          if (!lines.includes(lineInput)) {
-            lines.push(lineInput);
-          }
-          currentDisruption.affectedLineIds = lines;
-        }
-
-        // Standardize topNotes array (deduplicated, max 3)
-        currentDisruption.topNotes = addTopNote(currentDisruption.topNotes, dto.note);
+        const currentDisruption = {
+          ...baseDisruption,
+          reportCount,
+          status: isQuorumReached ? 'ACTIVE' : 'PENDING_QUORUM',
+          isSkippedOrClosed:
+            dto.subCategory === ReportSubCategory.STATION_CLOSED ||
+            skippedCount >= 3,
+          affectedLineIds,
+          topNotes: addTopNote(baseDisruption.topNotes, dto.note),
+          expiresAt: latestExpiresAt.toISOString(),
+        };
         currentDisruption.topNote = currentDisruption.topNotes[0] || null;
-        currentDisruption.expiresAt = expiresAt.toISOString();
-        currentDisruption.status =
-          currentDisruption.reportCount >= 3 ? 'ACTIVE' : 'PENDING_QUORUM';
         disruptionState[disruptionKey] = currentDisruption;
       }
 

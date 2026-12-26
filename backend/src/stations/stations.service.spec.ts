@@ -388,4 +388,19 @@ describe('StationsService', () => {
       expect(mockTx.disruptionReport.create).not.toHaveBeenCalled();
     });
   });
+
+  describe('findReports (public projection)', () => {
+    it('should omit userId, userLatitude, and userLongitude from select', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+      mockPrismaService.disruptionReport.findMany.mockResolvedValue([]);
+
+      await service.findReports('manggarai-1');
+
+      const args = mockPrismaService.disruptionReport.findMany.mock.calls[0][0];
+      expect(args.select).toBeDefined();
+      expect(args.select).not.toHaveProperty('userId');
+      expect(args.select).not.toHaveProperty('userLatitude');
+      expect(args.select).not.toHaveProperty('userLongitude');
+    });
+  });
 });

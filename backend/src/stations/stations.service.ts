@@ -146,7 +146,20 @@ export class StationsService {
     await this.findOne(stationId);
     return this.prisma.disruptionReport.findMany({
       where: { stationId },
-      include: {
+      select: {
+        id: true,
+        category: true,
+        subCategory: true,
+        note: true,
+        stationId: true,
+        lineId: true,
+        destinationStationId: true,
+        isSkippedOrClosed: true,
+        isResolution: true,
+        status: true,
+        expiresAt: true,
+        createdAt: true,
+        updatedAt: true,
         station: {
           select: {
             id: true,

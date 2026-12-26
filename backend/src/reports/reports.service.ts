@@ -508,8 +508,9 @@ export class ReportsService {
 
   /**
    * GET /report
+   * Public read: omits userId, userLatitude, and userLongitude.
    */
-  async findAll(query?: QueryReportDto): Promise<DisruptionReport[]> {
+  async findAll(query?: QueryReportDto) {
     const where: any = {};
     if (query?.stationId) where.stationId = query.stationId;
     if (query?.category) where.category = query.category;
@@ -517,7 +518,20 @@ export class ReportsService {
 
     return this.prisma.disruptionReport.findMany({
       where,
-      include: {
+      select: {
+        id: true,
+        category: true,
+        subCategory: true,
+        note: true,
+        stationId: true,
+        lineId: true,
+        destinationStationId: true,
+        isSkippedOrClosed: true,
+        isResolution: true,
+        status: true,
+        expiresAt: true,
+        createdAt: true,
+        updatedAt: true,
         station: true,
       },
       orderBy: { createdAt: 'desc' },
@@ -528,11 +542,25 @@ export class ReportsService {
 
   /**
    * GET /report/:id
+   * Public read: omits userId, userLatitude, and userLongitude.
    */
-  async findById(id: string): Promise<DisruptionReport> {
+  async findById(id: string) {
     const report = await this.prisma.disruptionReport.findUnique({
       where: { id },
-      include: {
+      select: {
+        id: true,
+        category: true,
+        subCategory: true,
+        note: true,
+        stationId: true,
+        lineId: true,
+        destinationStationId: true,
+        isSkippedOrClosed: true,
+        isResolution: true,
+        status: true,
+        expiresAt: true,
+        createdAt: true,
+        updatedAt: true,
         station: true,
       },
     });

@@ -349,4 +349,33 @@ describe('ReportsService', () => {
       });
     });
   });
+
+  describe('findAll & findById (public projection)', () => {
+    it('findAll should omit userId, userLatitude, and userLongitude from select', async () => {
+      mockPrismaService.disruptionReport.findMany.mockResolvedValue([]);
+
+      await service.findAll({ stationId: 'station-manggarai' });
+
+      const args = mockPrismaService.disruptionReport.findMany.mock.calls[0][0];
+      expect(args.select).toBeDefined();
+      expect(args.select).not.toHaveProperty('userId');
+      expect(args.select).not.toHaveProperty('userLatitude');
+      expect(args.select).not.toHaveProperty('userLongitude');
+    });
+
+    it('findById should omit userId, userLatitude, and userLongitude from select', async () => {
+      mockPrismaService.disruptionReport.findUnique.mockResolvedValue({
+        id: 'report-123',
+        stationId: 'station-manggarai',
+      });
+
+      await service.findById('report-123');
+
+      const args = mockPrismaService.disruptionReport.findUnique.mock.calls[0][0];
+      expect(args.select).toBeDefined();
+      expect(args.select).not.toHaveProperty('userId');
+      expect(args.select).not.toHaveProperty('userLatitude');
+      expect(args.select).not.toHaveProperty('userLongitude');
+    });
+  });
 });

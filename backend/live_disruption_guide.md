@@ -445,10 +445,10 @@ export enum ReportStatus {
 | **Stations** | `GET` | `/stations` | Public | List all transit stations across Jabodetabek |
 | **Stations** | `GET` | `/stations/:id` | Public | **Canonical Station Profile**: Metadata (`validDestinations`) + live status (`crowd`, `delays`, `facilities`, `disruptions`) |
 | **Stations** | `POST` | `/stations/:id/resolve` | JWT | **Symmetric Resolution**: Vote issue resolved ("Sudah Normal") with quorum threshold |
-| **Stations** | `GET` | `/stations/:id/reports` | Public | Station audit log history of reports |
+| **Stations** | `GET` | `/stations/:id/reports` | Public | Station report history (no `userId` or GPS coords) |
 | **Stations** | `POST` | `/stations` | JWT/Admin | Create new station (admin) |
 | **Report** | `POST` | `/reports` (alias: `/report`) | JWT | **Atomic Write Engine**: Submit report with server-side 500m Haversine geofence, anti-spam TTL, quorum, & materialization |
 | **Report** | `GET` | `/report/feed/global` | Public | **Active Alerts Feed**: Global ticker banner of active emergencies, closures, and disruptions |
-| **Report** | `GET` | `/report` | Public | Query raw disruption report audit logs (optional filters: stationId, category, status) |
-| **Report** | `GET` | `/report/:id` | Public | Fetch a single disruption report audit log row by ID |
+| **Report** | `GET` | `/report` | Public | List reports (optional filters: `stationId`, `category`, `status`). Hides `userId` and GPS coords |
+| **Report** | `GET` | `/report/:id` | Public | Get one report by ID. Hides `userId` and GPS coords |
 

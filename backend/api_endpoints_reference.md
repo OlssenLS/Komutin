@@ -18,12 +18,12 @@ This document provides a clean, consolidated reference for all active endpoints 
 | **Stations** | `GET` | `/stations` | Public | List all transit stations across Jabodetabek (sorted by name) |
 | **Stations** | `GET` | `/stations/:id` | Public | **Canonical Station Profile**: Metadata (`validDestinations`) + live status (`crowd`, `delays`, `facilities`, `disruptions`) |
 | **Stations** | `POST` | `/stations/:id/resolve` | JWT | **Symmetric Resolution**: Vote issue resolved ("Sudah Normal") with quorum threshold |
-| **Stations** | `GET` | `/stations/:id/reports` | Public | Station audit log history of reports |
+| **Stations** | `GET` | `/stations/:id/reports` | Public | Station report history |
 | **Stations** | `POST` | `/stations` | JWT/Admin | Create new station (admin) |
 | **Report** | `POST` | `/reports` (alias: `/report`) | JWT | **Atomic Write Engine**: Submit report with server-side 500m Haversine geofence, anti-spam TTL, quorum, & materialization |
 | **Report** | `GET` | `/report/feed/global` | Public | **Active Alerts Feed**: Global ticker banner of active emergencies, closures, and disruptions |
-| **Report** | `GET` | `/report` | Public | Query raw disruption report audit logs (optional filters: `stationId`, `category`, `status`, pagination) |
-| **Report** | `GET` | `/report/:id` | Public | Fetch a single disruption report audit log row by ID |
+| **Report** | `GET` | `/report` | Public | List reports with optional filters (`stationId`, `category`, `status`, pagination) |
+| **Report** | `GET` | `/report/:id` | Public | Get one report by ID |
 
 ---
 
@@ -188,3 +188,28 @@ Content-Type: application/json
 GET /report/feed/global
 ```
 Returns array of active emergency alert cards for the app bar or banner.
+
+### F. Public Report Lists (`GET /report`, `GET /report/:id`, `GET /stations/:id/reports`)
+For privacy, these public endpoints **do not** return `userId`, `userLatitude`, or `userLongitude`.
+```json
+{
+  "id": "cmw50ab...",
+  "category": "DELAY",
+  "subCategory": "MAJOR",
+  "note": "kereta tertahan",
+  "stationId": "cmw4tswm2000hvpj4qpddhzcf",
+  "lineId": "Bogor Line",
+  "destinationStationId": "cmw4tswml000nvpj4v0r3196m",
+  "isSkippedOrClosed": false,
+  "isResolution": false,
+  "status": "ACTIVE",
+  "expiresAt": "2026-11-12T16:00:00.000Z",
+  "createdAt": "2026-11-12T15:15:00.000Z",
+  "updatedAt": "2026-11-12T15:15:00.000Z",
+  "station": {
+    "id": "cmw4tswm2000hvpj4qpddhzcf",
+    "name": "Stasiun Manggarai"
+  }
+}
+```
+*(Note: `GET /report` and `GET /report/:id` return the full `station` object; `GET /stations/:id/reports` returns `{ id, name }`.)*

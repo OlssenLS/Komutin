@@ -1727,17 +1727,66 @@
             <div style="margin-bottom: 8px;">
               <label>Emergency Incident Type</label>
               <select id="form-disruption-sub">
-                <option value="FLOOD_WEATHER">FLOOD_WEATHER - Flood / Severe Weather</option>
-                <option value="POWER_SIGNAL">POWER_SIGNAL - Power / Signal Failure</option>
-                <option value="TRACK_INCIDENT">TRACK_INCIDENT - Track Incident / Obstruction</option>
-                <option value="FIRE_SMOKE">FIRE_SMOKE - Fire / Smoke</option>
-                <option value="STATION_CLOSED">STATION_CLOSED - Station Temporarily Closed</option>
-                <option value="MEDICAL_SECURITY">MEDICAL_SECURITY - Medical / Security Alert</option>
+                <option value="TRACK_INCIDENT">TRACK_INCIDENT - Track Obstruction / Collision</option>
+                <option value="INFRASTRUCTURE_FAULT">INFRASTRUCTURE_FAULT - Signal / Power / Rolling Stock</option>
+                <option value="FLOOD_WEATHER">FLOOD_WEATHER - Track / Station Flooding</option>
+                <option value="FIRE_HAZARD">FIRE_HAZARD - Fire / Smoke</option>
+                <option value="PUBLIC_SECURITY">PUBLIC_SECURITY - Protest / Crowd / Medical / Police</option>
+                <option value="OTHERS">OTHERS - Unknown Root Cause</option>
               </select>
             </div>
-            <div style="margin-bottom: 8px;" class="checkbox-row">
+            <div id="wrap-disruption-subtype" style="margin-bottom: 8px; display: none;">
+              <label>Infrastructure Fault Sub-Type</label>
+              <select id="form-disruption-subtype">
+                <option value="SIGNAL_FAILURE">SIGNAL_FAILURE - Signal Failure (BOTH, LINE_SCOPED)</option>
+                <option value="BROKEN_SWITCH">BROKEN_SWITCH - Broken Switch (BOTH, LINE_SCOPED)</option>
+                <option value="TRACTION_POWER">TRACTION_POWER - Traction Power Outage (BOTH, LINE_SCOPED)</option>
+                <option value="ROLLING_STOCK_BREAKDOWN">ROLLING_STOCK_BREAKDOWN - Train Breakdown (ONE_WAY)</option>
+                <option value="POWER_OUTAGE">POWER_OUTAGE - Station Power Only (Station Page)</option>
+              </select>
+            </div>
+            <div id="wrap-disruption-dest" style="margin-bottom: 8px; display: none;">
+              <label>Breakdown Direction (Destination)</label>
+              <select id="form-disruption-dest">
+                ${(() => {
+                  const dests = Array.isArray(station.validDestinations) && station.validDestinations.length > 0
+                    ? station.validDestinations
+                    : [];
+                  const seen = new Set();
+                  const opts = [];
+                  for (const d of dests) {
+                    const id = typeof d === 'string' ? d : (d.destinationStationId || d.id);
+                    const name = typeof d === 'string'
+                      ? (stations.find(s => s.id === d)?.name || d)
+                      : (d.destinationName || d.name || id);
+                    if (id && !seen.has(id)) {
+                      seen.add(id);
+                      opts.push(`<option value="${id}">${name}</option>`);
+                    }
+                  }
+                  if (opts.length === 0) {
+                    stations.filter(s => s.id !== station.id).forEach(s => {
+                      opts.push(`<option value="${s.id}">${s.name}</option>`);
+                    });
+                  }
+                  return opts.join('');
+                })()}
+              </select>
+            </div>
+            <div style="margin-bottom: 8px;">
+              <label>Affected Line (Optional)</label>
+              <select id="form-disruption-line">
+                <option value="">All Lines / Unspecified</option>
+                ${(station.lineNames || []).map(l => `<option value="${l}">${l}</option>`).join('')}
+              </select>
+            </div>
+            <div style="margin-bottom: 6px;" class="checkbox-row">
               <input type="checkbox" id="form-disruption-closed" />
-              <label for="form-disruption-closed" style="margin: 0; cursor: pointer;">Station Bypassed or Closed</label>
+              <label for="form-disruption-closed" style="margin: 0; cursor: pointer;">Station Closed / Bypassed (3 votes)</label>
+            </div>
+            <div style="margin-bottom: 8px;" class="checkbox-row">
+              <input type="checkbox" id="form-disruption-line-blocked" />
+              <label for="form-disruption-line-blocked" style="margin: 0; cursor: pointer;">Trains Not Passing / Line Blocked (PUBLIC_SECURITY / OTHERS)</label>
             </div>
             <div style="margin-bottom: 10px;">
               <label>Passenger Note (Optional)</label>
@@ -1776,6 +1825,21 @@
       document.getElementById('btn-submit-delay').addEventListener('click', () => submitDelayReport(station));
       document.getElementById('btn-submit-facility').addEventListener('click', () => submitFacilityReport(station));
       document.getElementById('btn-submit-disruption').addEventListener('click', () => submitDisruptionReport(station));
+
+      // Disruption conditional fields (subType & breakdown destination)
+      const disSubSelect = document.getElementById('form-disruption-sub');
+      const disSubTypeSelect = document.getElementById('form-disruption-subtype');
+      const disSubTypeWrap = document.getElementById('wrap-disruption-subtype');
+      const disDestWrap = document.getElementById('wrap-disruption-dest');
+      const syncDisruptionFields = () => {
+        const isInfra = disSubSelect.value === 'INFRASTRUCTURE_FAULT';
+        const isBreakdown = isInfra && disSubTypeSelect.value === 'ROLLING_STOCK_BREAKDOWN';
+        if (disSubTypeWrap) disSubTypeWrap.style.display = isInfra ? '' : 'none';
+        if (disDestWrap) disDestWrap.style.display = isBreakdown ? '' : 'none';
+      };
+      disSubSelect.addEventListener('change', syncDisruptionFields);
+      disSubTypeSelect.addEventListener('change', syncDisruptionFields);
+      syncDisruptionFields();
 
       await fetchStationLiveStatus(station.id);
     }
@@ -1927,13 +1991,21 @@
               : disruptionKeys.map(k => {
                   const d = disruptions[k];
                   const isActive = d.status === 'ACTIVE';
+                  const title = d.subType ? `${d.subCategory}:${d.subType}` : d.subCategory;
+                  const closed = Boolean(d.isStationClosed ?? d.isSkippedOrClosed);
                   return `
                     <div style="background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); border-radius: 6px; padding: 8px; margin-bottom: 6px;">
-                      <div style="display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 2px;">
-                        <b style="color: #F87171;">${d.subCategory}</b>
+                      <div style="display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 2px; gap: 6px;">
+                        <b style="color: #F87171;">${title}</b>
                         <span class="status-badge ${isActive ? 'status-active' : 'status-pending'}">${d.status} (${d.reportCount || 0}/3)</span>
                       </div>
-                      ${d.isSkippedOrClosed ? '<div style="font-size: 10px; color: #FECACA; font-weight: bold; margin-bottom: 2px;">STATION BYPASSED / CLOSED</div>' : ''}
+                      <div style="display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; font-size: 9px;">
+                        ${d.directionScope ? `<span style="background: rgba(59,130,246,0.18); color: #93C5FD; padding: 1px 5px; border-radius: 3px;">dir: ${d.directionScope}</span>` : ''}
+                        ${d.mergeScope ? `<span style="background: rgba(168,85,247,0.18); color: #D8B4FE; padding: 1px 5px; border-radius: 3px;">scope: ${d.mergeScope}</span>` : ''}
+                        ${d.isLineBlocked ? `<span style="background: rgba(249,115,22,0.22); color: #FDBA74; padding: 1px 5px; border-radius: 3px; font-weight: 700;">LINE BLOCKED</span>` : `<span style="background: rgba(16,185,129,0.15); color: #6EE7B7; padding: 1px 5px; border-radius: 3px;">STATION ONLY</span>`}
+                      </div>
+                      ${closed ? '<div style="font-size: 10px; color: #FECACA; font-weight: bold; margin-bottom: 2px;">STATION CLOSED / BYPASSED</div>' : ''}
+                      ${d.affectedLineIds && d.affectedLineIds.length ? `<div style="font-size: 10px; color: var(--text-dim); margin-bottom: 2px;">Lines: ${d.affectedLineIds.join(', ')}</div>` : ''}
                       ${d.topNotes && d.topNotes.length ? `<div style="font-size: 10px; color: var(--text-muted); font-style: italic; margin-bottom: 4px;">"${d.topNotes[0]}"</div>` : ''}
                       <div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 6px; margin-top: 4px;">
                         <span style="font-size: 10px; color: var(--text-dim);">${d.resolvedCount || 0}/3 resolution votes</span>
@@ -2067,9 +2139,32 @@
 
     async function submitDisruptionReport(station) {
       const subCategory = document.getElementById('form-disruption-sub').value;
-      const isSkippedOrClosed = document.getElementById('form-disruption-closed').checked;
+      const subType = subCategory === 'INFRASTRUCTURE_FAULT'
+        ? document.getElementById('form-disruption-subtype').value
+        : undefined;
+      const destinationStationId =
+        subCategory === 'INFRASTRUCTURE_FAULT' && subType === 'ROLLING_STOCK_BREAKDOWN'
+          ? document.getElementById('form-disruption-dest').value
+          : undefined;
+      const lineName = document.getElementById('form-disruption-line').value || undefined;
+      const isStationClosed = document.getElementById('form-disruption-closed').checked;
+      const isLineBlockedChecked = document.getElementById('form-disruption-line-blocked').checked;
       const noteInput = document.getElementById('form-disruption-note');
       const note = noteInput.value.trim() || undefined;
+
+      const payload = {
+        stationId: station.id,
+        category: 'DISRUPTION',
+        subCategory,
+        isStationClosed,
+        note,
+        userLatitude: station.latitude,
+        userLongitude: station.longitude,
+      };
+      if (subType) payload.subType = subType;
+      if (destinationStationId) payload.destinationStationId = destinationStationId;
+      if (lineName) payload.lineName = lineName;
+      if (isLineBlockedChecked) payload.isLineBlocked = true;
 
       try {
         const res = await fetch('/report', {
@@ -2078,24 +2173,17 @@
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${activeToken}`,
           },
-          body: JSON.stringify({
-            stationId: station.id,
-            category: 'DISRUPTION',
-            subCategory,
-            isSkippedOrClosed,
-            note,
-            userLatitude: station.latitude,
-            userLongitude: station.longitude,
-          }),
+          body: JSON.stringify(payload),
         });
 
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || 'Submission failed');
 
+        const label = subType ? `${subCategory}:${subType}` : subCategory;
         showToast(
           data.status === 'ALREADY_REPORTED'
             ? (data.message || `Already reported this disruption as ${activeUser.name}.`)
-            : `Disruption report (${subCategory}) submitted as ${activeUser.name}.`
+            : `Disruption report (${label}) submitted as ${activeUser.name}.`
         );
         noteInput.value = '';
         await refreshAll();
@@ -2246,6 +2334,10 @@
         }
 
         const linesLabel = (f.affectedLines || f.affectedLineIds || []).join(', ') || 'Semua Lintas';
+        const upvotes = f.votes?.upvotes ?? f.totalReports ?? f.reportCount ?? 0;
+        const downvotes = f.votes?.downvotes ?? 0;
+        const netScore = f.votes?.netScore ?? (upvotes - downvotes);
+        const closed = Boolean(f.isStationClosed ?? f.isSkippedOrClosed);
 
         return `
           <div class="alert-card ${cardTypeClass}" onclick="focusEventCard('${f.id}')">
@@ -2253,14 +2345,30 @@
               <div style="display: flex; gap: 5px; align-items: center; flex-wrap: wrap;">
                 <span class="alert-badge ${typeBadgeClass}">${typeLabel}</span>
                 <span class="alert-badge badge-emergency">${f.primarySubCategory || f.subCategory}</span>
-                ${f.isSkippedOrClosed ? '<span class="badge-closed">DITUTUP / DILEWATI</span>' : ''}
+                ${f.operator ? `<span class="alert-badge" style="background: rgba(148,163,184,0.18); color: #CBD5E1;">${f.operator}</span>` : ''}
+                ${closed ? '<span class="badge-closed">DITUTUP / DILEWATI</span>' : ''}
               </div>
-              <span style="font-size: 11px; color: var(--accent-blue); font-weight: 700;">${f.totalReports || f.reportCount || 0} reports</span>
+              <span title="Net score: ${netScore}" style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; background: rgba(15,23,42,0.7); border: 1px solid var(--border-color); border-radius: 999px; padding: 2px 8px; white-space: nowrap;">
+                <span style="color: #60A5FA;">▲ ${upvotes}</span>
+                <span style="color: #34D399;">▼ ${downvotes}</span>
+              </span>
             </div>
 
             <div class="alert-station" style="font-size: 13px; line-height: 1.4; margin-top: 2px;">
               ${f.title || f.headline}
             </div>
+
+            <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; font-size: 9px;">
+              ${f.directionScope ? `<span style="background: rgba(59,130,246,0.15); color: #93C5FD; padding: 1px 5px; border-radius: 3px;">${f.directionScope}</span>` : ''}
+              ${f.mergeScope ? `<span style="background: rgba(168,85,247,0.15); color: #D8B4FE; padding: 1px 5px; border-radius: 3px;">${f.mergeScope}</span>` : ''}
+              ${f.isLineBlocked ? `<span style="background: rgba(249,115,22,0.2); color: #FDBA74; padding: 1px 5px; border-radius: 3px;">LINE BLOCKED</span>` : ''}
+            </div>
+
+            ${f.epicenterStationNames && f.epicenterStationNames.length ? `
+              <div style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">
+                <b>Epicenter:</b> ${f.epicenterStationNames.join(', ')}
+              </div>
+            ` : ''}
 
             ${f.downstreamImpact ? `
               <div class="alert-impact impact-downstream">

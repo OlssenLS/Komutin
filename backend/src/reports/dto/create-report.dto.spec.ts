@@ -6,6 +6,7 @@ import {
   CreateReportDto,
   ReportCategory,
   ReportSubCategory,
+  InfrastructureFaultSubType,
 } from './create-report.dto.js';
 
 describe('CreateReportDto Validation', () => {
@@ -92,19 +93,37 @@ describe('CreateReportDto Validation', () => {
       { category: ReportCategory.CROWD, subCategory: ReportSubCategory.VERY_HIGH },
       { category: ReportCategory.DELAY, subCategory: ReportSubCategory.MINOR },
       { category: ReportCategory.FACILITY, subCategory: ReportSubCategory.LIFT },
+      { category: ReportCategory.DISRUPTION, subCategory: ReportSubCategory.TRACK_INCIDENT },
+      { category: ReportCategory.DISRUPTION, subCategory: ReportSubCategory.INFRASTRUCTURE_FAULT, subType: InfrastructureFaultSubType.POWER_OUTAGE },
       { category: ReportCategory.DISRUPTION, subCategory: ReportSubCategory.FLOOD_WEATHER },
+      { category: ReportCategory.DISRUPTION, subCategory: ReportSubCategory.FIRE_HAZARD },
+      { category: ReportCategory.DISRUPTION, subCategory: ReportSubCategory.PUBLIC_SECURITY, isLineBlocked: true, isStationClosed: false },
+      { category: ReportCategory.DISRUPTION, subCategory: ReportSubCategory.OTHERS },
     ];
 
     for (const tc of testCases) {
       const dto = plainToInstance(CreateReportDto, {
         stationId: 'station-1',
-        category: tc.category,
-        subCategory: tc.subCategory,
+        userLatitude: -6.2,
+        userLongitude: 106.8,
+        ...tc,
+      });
+      const errors = await validate(dto);
+      expect(errors.length).toBe(0);
+    }
+  });
+
+  it('should reject legacy disruption subcategories like POWER_SIGNAL or FIRE_SMOKE', async () => {
+    for (const legacy of ['POWER_SIGNAL', 'FIRE_SMOKE', 'STATION_CLOSED', 'MEDICAL_SECURITY']) {
+      const dto = plainToInstance(CreateReportDto, {
+        stationId: 'station-1',
+        category: ReportCategory.DISRUPTION,
+        subCategory: legacy,
         userLatitude: -6.2,
         userLongitude: 106.8,
       });
       const errors = await validate(dto);
-      expect(errors.length).toBe(0);
+      expect(errors.find((e) => e.property === 'subCategory')).toBeDefined();
     }
   });
 });

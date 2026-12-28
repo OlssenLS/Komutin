@@ -13,6 +13,7 @@ import {
   ReportCategory,
   ReportSubCategory,
   ReportStatus,
+  InfrastructureFaultSubType,
 } from '@prisma/client';
 
 export interface StationWithDistance extends Station {
@@ -47,12 +48,15 @@ const VALID_FACILITIES: string[] = [
 ];
 
 const VALID_DISRUPTIONS: string[] = [
-  ReportSubCategory.FLOOD_WEATHER,
-  ReportSubCategory.POWER_SIGNAL,
   ReportSubCategory.TRACK_INCIDENT,
-  ReportSubCategory.FIRE_SMOKE,
-  ReportSubCategory.STATION_CLOSED,
-  ReportSubCategory.MEDICAL_SECURITY,
+  ReportSubCategory.INFRASTRUCTURE_FAULT,
+  ReportSubCategory.FLOOD_WEATHER,
+  ReportSubCategory.FIRE_HAZARD,
+  ReportSubCategory.PUBLIC_SECURITY,
+  ReportSubCategory.OTHERS,
+  ...Object.values(InfrastructureFaultSubType).map(
+    (subType) => `${ReportSubCategory.INFRASTRUCTURE_FAULT}:${subType}`,
+  ),
 ];
 
 function isFacilityActive(entry: any, now: Date): boolean {
@@ -167,11 +171,13 @@ export class StationsService {
         id: true,
         category: true,
         subCategory: true,
+        subType: true,
         note: true,
         stationId: true,
         lineId: true,
         destinationStationId: true,
         isSkippedOrClosed: true,
+        isLineBlocked: true,
         isResolution: true,
         status: true,
         expiresAt: true,
@@ -212,7 +218,7 @@ export class StationsService {
    */
   async getStationStatus(stationId: string) {
     const now = new Date();
-    const [station, activeCrowdGroups] = await Promise.all([
+    const [station, activeCrowdGroups, activeDelayGroups] = await Promise.all([
       this.prisma.station.findUnique({
         where: { id: stationId },
         include: {
@@ -231,27 +237,81 @@ export class StationsService {
         _count: { _all: true },
         _max: { updatedAt: true },
       }),
+      this.prisma.disruptionReport.groupBy({
+        by: ['lineId', 'destinationStationId', 'subCategory'],
+        where: {
+          stationId,
+          category: ReportCategory.DELAY,
+          status: ReportStatus.ACTIVE,
+          isResolution: false,
+          expiresAt: { gt: now },
+        },
+        _count: { _all: true },
+        _max: { expiresAt: true },
+      }),
     ]);
 
     if (!station) {
       throw new NotFoundException(`Station with ID "${stationId}" was not found`);
     }
 
-    // 1. Delays filter: expiresAt > now with standardized topNotes
+    // 1. Delays computed on a per-report rolling window (expiresAt > now)
+    //    while keeping metadata (topNotes, resolvedCount) from StationLiveStatus
     const rawDelays = (station.liveStatus?.delayState as Record<string, any>) || {};
-    const delays: Record<string, any> = {};
-    for (const [key, val] of Object.entries(rawDelays)) {
-      if (val?.expiresAt && new Date(val.expiresAt) > now) {
-        const topNotes = Array.isArray(val.topNotes)
-          ? val.topNotes
-          : val.topNote
-            ? [val.topNote]
-            : [];
-        delays[key] = {
-          ...val,
-          topNotes,
-        };
+    const rollingDelays = new Map<
+      string,
+      {
+        minorCount: number;
+        mediumCount: number;
+        majorCount: number;
+        expiresAt: string | null;
       }
+    >();
+
+    for (const group of activeDelayGroups) {
+      if (!group.lineId || !group.destinationStationId) continue;
+      const key = `${group.lineId}:${group.destinationStationId}`;
+      const current = rollingDelays.get(key) || {
+        minorCount: 0,
+        mediumCount: 0,
+        majorCount: 0,
+        expiresAt: null as string | null,
+      };
+
+      if (group.subCategory === ReportSubCategory.MINOR) {
+        current.minorCount += group._count._all;
+      } else if (group.subCategory === ReportSubCategory.MEDIUM) {
+        current.mediumCount += group._count._all;
+      } else if (group.subCategory === ReportSubCategory.MAJOR) {
+        current.majorCount += group._count._all;
+      }
+
+      const maxExp = group._max?.expiresAt
+        ? new Date(group._max.expiresAt).toISOString()
+        : null;
+      if (maxExp && (!current.expiresAt || maxExp > current.expiresAt)) {
+        current.expiresAt = maxExp;
+      }
+      rollingDelays.set(key, current);
+    }
+
+    const delays: Record<string, any> = {};
+    for (const [key, counts] of rollingDelays.entries()) {
+      const val = rawDelays[key];
+      if (!val) continue; // Already cleared by resolution quorum
+      const topNotes = Array.isArray(val.topNotes)
+        ? val.topNotes
+        : val.topNote
+          ? [val.topNote]
+          : [];
+      delays[key] = {
+        ...val,
+        minorCount: counts.minorCount,
+        mediumCount: counts.mediumCount,
+        majorCount: counts.majorCount,
+        expiresAt: counts.expiresAt,
+        topNotes,
+      };
     }
 
     // 2. Disruptions filter: expiresAt > now with standardized topNotes
@@ -475,6 +535,13 @@ export class StationsService {
         const parsedDestId = parts[1] && parts[1] !== 'ALL' ? parts[1] : null;
         if (parsedLineId) resolutionWhere.lineId = parsedLineId;
         if (parsedDestId) resolutionWhere.destinationStationId = parsedDestId;
+      } else if (
+        dto.category === ReportCategory.DISRUPTION &&
+        dto.targetKey.startsWith(`${ReportSubCategory.INFRASTRUCTURE_FAULT}:`)
+      ) {
+        const [, parsedSubType] = dto.targetKey.split(':');
+        resolutionWhere.subCategory = ReportSubCategory.INFRASTRUCTURE_FAULT;
+        resolutionWhere.subType = parsedSubType as InfrastructureFaultSubType;
       } else {
         resolutionWhere.subCategory = dto.targetKey as ReportSubCategory;
       }
@@ -493,6 +560,7 @@ export class StationsService {
       // 5. Audit log resolution
       let lineId: string | null = null;
       let destinationStationId: string | null = null;
+      let subType: InfrastructureFaultSubType | null = null;
       let subCategory: ReportSubCategory = ReportSubCategory.NORMAL;
 
       if (dto.category === ReportCategory.DELAY) {
@@ -500,6 +568,13 @@ export class StationsService {
         lineId = parts[0] && parts[0] !== 'ALL' ? parts[0] : null;
         destinationStationId = parts[1] && parts[1] !== 'ALL' ? parts[1] : null;
         subCategory = ReportSubCategory.MINOR;
+      } else if (
+        dto.category === ReportCategory.DISRUPTION &&
+        dto.targetKey.startsWith(`${ReportSubCategory.INFRASTRUCTURE_FAULT}:`)
+      ) {
+        const [, parsedSubType] = dto.targetKey.split(':');
+        subCategory = ReportSubCategory.INFRASTRUCTURE_FAULT;
+        subType = parsedSubType as InfrastructureFaultSubType;
       } else {
         subCategory = dto.targetKey as ReportSubCategory;
       }
@@ -510,6 +585,7 @@ export class StationsService {
           stationId,
           category: dto.category,
           subCategory,
+          subType,
           lineId,
           destinationStationId,
           userLatitude: dto.userLatitude,

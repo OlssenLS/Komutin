@@ -133,7 +133,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
     ],
   },
   {
-    line: 'North South Line (MRT)',
+    line: 'North South Line',
     color: '#CA2047',
     stationNames: [
       'Stasiun MRT Lebak Bulus Bank Syariah Indonesia',
@@ -152,7 +152,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
     ],
   },
   {
-    line: 'Bekasi Line (LRT)',
+    line: 'Bekasi Line',
     color: '#006838',
     stationNames: [
       'Stasiun LRT Dukuh Atas Bank Syariah Indonesia',
@@ -172,7 +172,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
     ],
   },
   {
-    line: 'Cibubur Line (LRT)',
+    line: 'Cibubur Line',
     color: '#21409A',
     stationNames: [
       'Stasiun LRT Dukuh Atas Bank Syariah Indonesia',

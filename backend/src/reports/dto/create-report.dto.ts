@@ -11,7 +11,11 @@ import {
   ValidationOptions,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { ReportCategory, ReportSubCategory } from '@prisma/client';
+import {
+  ReportCategory,
+  ReportSubCategory,
+  InfrastructureFaultSubType,
+} from '@prisma/client';
 
 export const CategorySubCategoryMap: Record<ReportCategory, ReportSubCategory[]> = {
   [ReportCategory.CROWD]: [
@@ -32,12 +36,12 @@ export const CategorySubCategoryMap: Record<ReportCategory, ReportSubCategory[]>
     ReportSubCategory.TOILET,
   ],
   [ReportCategory.DISRUPTION]: [
-    ReportSubCategory.FLOOD_WEATHER,
-    ReportSubCategory.POWER_SIGNAL,
     ReportSubCategory.TRACK_INCIDENT,
-    ReportSubCategory.FIRE_SMOKE,
-    ReportSubCategory.STATION_CLOSED,
-    ReportSubCategory.MEDICAL_SECURITY,
+    ReportSubCategory.INFRASTRUCTURE_FAULT,
+    ReportSubCategory.FLOOD_WEATHER,
+    ReportSubCategory.FIRE_HAZARD,
+    ReportSubCategory.PUBLIC_SECURITY,
+    ReportSubCategory.OTHERS,
   ],
 };
 
@@ -102,8 +106,22 @@ export class CreateReportDto {
   destinationStationId?: string;
 
   @IsOptional()
+  @IsEnum(InfrastructureFaultSubType, {
+    message: `subType must be one of: ${Object.values(InfrastructureFaultSubType).join(', ')}`,
+  })
+  subType?: InfrastructureFaultSubType;
+
+  @IsOptional()
   @IsBoolean()
   isSkippedOrClosed?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isStationClosed?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isLineBlocked?: boolean;
 
   @IsOptional()
   @IsString()
@@ -111,4 +129,4 @@ export class CreateReportDto {
   note?: string;
 }
 
-export { ReportCategory, ReportSubCategory };
+export { ReportCategory, ReportSubCategory, InfrastructureFaultSubType };

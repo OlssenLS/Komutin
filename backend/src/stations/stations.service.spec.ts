@@ -278,10 +278,21 @@ describe('StationsService', () => {
         },
       });
 
-      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([
-        { subCategory: 'LOW', _count: { _all: 2 }, _max: { updatedAt: now } },
-        { subCategory: 'NORMAL', _count: { _all: 8 }, _max: { updatedAt: now } },
-      ]);
+      const futureObj = new Date(Date.now() + 30 * 60 * 1000);
+      mockPrismaService.disruptionReport.groupBy
+        .mockResolvedValueOnce([
+          { subCategory: 'LOW', _count: { _all: 2 }, _max: { updatedAt: now } },
+          { subCategory: 'NORMAL', _count: { _all: 8 }, _max: { updatedAt: now } },
+        ])
+        .mockResolvedValueOnce([
+          {
+            lineId: 'krl-bogor',
+            destinationStationId: 'station-bogor',
+            subCategory: 'MINOR',
+            _count: { _all: 3 },
+            _max: { expiresAt: futureObj },
+          },
+        ]);
 
       const result = await service.getStationStatus('manggarai-1');
       expect(result.station.name).toBe('Stasiun Manggarai');
@@ -289,9 +300,62 @@ describe('StationsService', () => {
       expect(result.crowd.totalVotes).toBe(10);
       expect(result.crowd.isCrowdOverflow).toBe(false);
       expect(result.delays['krl-bogor:station-bogor']).toBeDefined();
+      expect(result.delays['krl-bogor:station-bogor'].minorCount).toBe(3);
       expect(result.delays['krl-bogor:station-depok']).toBeUndefined();
       expect(result.facilities['ESCALATOR']).toBeDefined();
       expect(result.facilities['LIFT']).toBeUndefined();
+    });
+
+    it('should count only non-expired DELAY reports on a rolling window and hide cleared keys', async () => {
+      const futureObj = new Date(Date.now() + 20 * 60 * 1000);
+      mockPrismaService.station.findUnique.mockResolvedValue({
+        ...mockStations[0],
+        validDestinations: [],
+        liveStatus: {
+          stationId: 'manggarai-1',
+          crowdState: {},
+          delayState: {
+            'Bogor Line:station-bogor': {
+              lineName: 'Bogor Line',
+              destinationName: 'Stasiun Bogor',
+              minorCount: 1,
+              mediumCount: 0,
+              majorCount: 2, // stale cached count
+              resolvedCount: 1,
+              topNotes: ['Tertahan'],
+              expiresAt: futureObj.toISOString(),
+            },
+          },
+          facilityState: {},
+          disruptionState: {},
+          updatedAt: new Date(),
+        },
+      });
+      mockPrismaService.disruptionReport.groupBy
+        .mockResolvedValueOnce([]) // crowd
+        .mockResolvedValueOnce([
+          {
+            lineId: 'Bogor Line',
+            destinationStationId: 'station-bogor',
+            subCategory: 'MAJOR',
+            _count: { _all: 1 },
+            _max: { expiresAt: futureObj },
+          },
+          {
+            // Not present in delayState (cleared by quorum) -> must remain hidden
+            lineId: 'Cikarang Line',
+            destinationStationId: 'station-bekasi',
+            subCategory: 'MAJOR',
+            _count: { _all: 2 },
+            _max: { expiresAt: futureObj },
+          },
+        ]);
+
+      const result = await service.getStationStatus('manggarai-1');
+      expect(result.delays['Bogor Line:station-bogor'].minorCount).toBe(0);
+      expect(result.delays['Bogor Line:station-bogor'].majorCount).toBe(1);
+      expect(result.delays['Bogor Line:station-bogor'].resolvedCount).toBe(1);
+      expect(result.delays['Cikarang Line:station-bekasi']).toBeUndefined();
     });
 
     it('should count only non-expired CROWD votes on a rolling window', async () => {
@@ -316,9 +380,11 @@ describe('StationsService', () => {
         },
       });
       // At 3:10pm only the 3:00pm vote has expiresAt > now
-      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([
-        { subCategory: 'HIGH', _count: { _all: 1 }, _max: { updatedAt: latestVoteAt } },
-      ]);
+      mockPrismaService.disruptionReport.groupBy
+        .mockResolvedValueOnce([
+          { subCategory: 'HIGH', _count: { _all: 1 }, _max: { updatedAt: latestVoteAt } },
+        ])
+        .mockResolvedValueOnce([]);
 
       const result = await service.getStationStatus('manggarai-1');
       expect(result.crowd.totalVotes).toBe(1);
@@ -360,7 +426,9 @@ describe('StationsService', () => {
         },
       });
 
-      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([]);
+      mockPrismaService.disruptionReport.groupBy
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
       const result = await service.getStationStatus('manggarai-1');
       expect(result.crowd.breakdown.low).toBe(0);
       expect(result.crowd.breakdown.medium).toBe(0);
@@ -385,7 +453,9 @@ describe('StationsService', () => {
         },
       });
 
-      mockPrismaService.disruptionReport.groupBy.mockResolvedValueOnce([]);
+      mockPrismaService.disruptionReport.groupBy
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
       const result = await service.getStationStatus('manggarai-1');
       expect(result.crowd.totalVotes).toBe(0);
       expect(result.crowd.updatedAt).toBeNull();

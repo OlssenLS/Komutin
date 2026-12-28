@@ -17,7 +17,78 @@ import {
   ReportCategory,
   ReportSubCategory,
   ReportStatus,
+  InfrastructureFaultSubType,
 } from '@prisma/client';
+
+export type DirectionScope = 'NONE' | 'ONE_WAY' | 'BOTH';
+export type MergeScope = 'NONE' | 'LINE_SCOPED' | 'STATION_WIDE';
+
+export interface DisruptionDefaults {
+  directionScope: DirectionScope;
+  isLineBlocked: boolean;
+  mergeScope: MergeScope;
+}
+
+export function getDisruptionDefaults(
+  subCategory: ReportSubCategory,
+  subType: InfrastructureFaultSubType | null,
+  isStationClosed: boolean,
+): DisruptionDefaults {
+  switch (subCategory) {
+    case ReportSubCategory.TRACK_INCIDENT:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: true,
+        mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+      };
+    case ReportSubCategory.INFRASTRUCTURE_FAULT:
+      if (subType === InfrastructureFaultSubType.POWER_OUTAGE) {
+        return {
+          directionScope: 'NONE',
+          isLineBlocked: false,
+          mergeScope: isStationClosed ? 'STATION_WIDE' : 'NONE',
+        };
+      }
+      if (subType === InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN) {
+        return {
+          directionScope: 'ONE_WAY',
+          isLineBlocked: true,
+          mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+        };
+      }
+      // SIGNAL_FAILURE | BROKEN_SWITCH | TRACTION_POWER
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: true,
+        mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+      };
+    case ReportSubCategory.FLOOD_WEATHER:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: true,
+        mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+      };
+    case ReportSubCategory.FIRE_HAZARD:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: true,
+        mergeScope: 'STATION_WIDE',
+      };
+    case ReportSubCategory.PUBLIC_SECURITY:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: isStationClosed,
+        mergeScope: 'STATION_WIDE',
+      };
+    case ReportSubCategory.OTHERS:
+    default:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: isStationClosed,
+        mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+      };
+  }
+}
 
 export type DisruptionAlertCard = MergedFeedCard;
 export type { MergedFeedCard, FeedCardType };
@@ -69,15 +140,39 @@ export function formatSubCategoryHeadline(
   subCategory: string,
 ): string {
   const titles: Record<string, string> = {
-    FLOOD_WEATHER: 'Banjir / Cuaca Ekstrem',
-    POWER_SIGNAL: 'Gangguan Listrik / Sinyal',
     TRACK_INCIDENT: 'Kendala Jalur Rel',
-    FIRE_SMOKE: 'Kebakaran / Asap',
-    STATION_CLOSED: 'Stasiun Ditutup Sementara',
-    MEDICAL_SECURITY: 'Darurat Medis / Keamanan',
+    INFRASTRUCTURE_FAULT: 'Gangguan Infrastruktur',
+    FLOOD_WEATHER: 'Banjir / Cuaca Ekstrem',
+    FIRE_HAZARD: 'Bahaya Kebakaran / Asap',
+    PUBLIC_SECURITY: 'Gangguan Keamanan / Publik',
+    OTHERS: 'Kendala Operasional',
   };
   const label = titles[subCategory] || subCategory.replace(/_/g, ' ');
   return `${label} di ${stationName}`;
+}
+
+function normalizeLineToken(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/^(krl|mrt|lrt|tj)-/i, '')
+    .replace(/\s+/g, '-');
+}
+
+function findMatchingStationLine(
+  lineInput: string,
+  stationLines: string[],
+): string | null {
+  const cleanInput = normalizeLineToken(lineInput);
+  return (
+    stationLines.find((l) => {
+      const cleanLine = normalizeLineToken(l);
+      return (
+        cleanLine === cleanInput ||
+        cleanLine.includes(cleanInput) ||
+        cleanInput.includes(cleanLine)
+      );
+    }) ?? null
+  );
 }
 
 @Injectable()
@@ -122,9 +217,65 @@ export class ReportsService {
       );
     }
 
-    // 3. Strict DELAY validation
-    const lineInput = (dto.lineName || dto.lineId)?.trim() || null;
+    // 3. Strict DELAY validation & canonical lineName resolution
+    const rawLineInput = (dto.lineName || dto.lineId)?.trim() || null;
+    const stationLines = station.lineNames || [];
+    const matchedStationLine =
+      rawLineInput && stationLines.length > 0
+        ? findMatchingStationLine(rawLineInput, stationLines)
+        : null;
+    const lineInput = matchedStationLine ?? rawLineInput;
     let validatedDestStation: any = null;
+
+    // Validate optional subType & direction rules for DISRUPTION
+    let resolvedSubType: InfrastructureFaultSubType | null = null;
+    if (dto.category === ReportCategory.DISRUPTION) {
+      if (dto.subCategory === ReportSubCategory.INFRASTRUCTURE_FAULT) {
+        if (!dto.subType) {
+          throw new BadRequestException(
+            `subType is required for INFRASTRUCTURE_FAULT. Valid options: ${Object.values(InfrastructureFaultSubType).join(', ')}`,
+          );
+        }
+        resolvedSubType = dto.subType;
+      } else if (dto.subType) {
+        throw new BadRequestException(
+          `subType is only allowed when subCategory is INFRASTRUCTURE_FAULT.`,
+        );
+      }
+
+      if (
+        rawLineInput &&
+        stationLines.length > 0 &&
+        !matchedStationLine
+      ) {
+        throw new BadRequestException(
+          `Station "${station.name}" does not serve line "${rawLineInput}". Served lines: ${stationLines.join(', ')}`,
+        );
+      }
+
+      // ROLLING_STOCK_BREAKDOWN is ONE_WAY and bound to destinationStationId
+      if (
+        resolvedSubType === InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN
+      ) {
+        if (!dto.destinationStationId || !dto.destinationStationId.trim()) {
+          throw new BadRequestException(
+            'destinationStationId is required for INFRASTRUCTURE_FAULT with subType ROLLING_STOCK_BREAKDOWN.',
+          );
+        }
+        validatedDestStation = await this.prisma.station.findUnique({
+          where: { id: dto.destinationStationId.trim() },
+        });
+        if (!validatedDestStation) {
+          throw new BadRequestException(
+            `Destination station with ID "${dto.destinationStationId}" was not found.`,
+          );
+        }
+      }
+    } else if (dto.subType) {
+      throw new BadRequestException(
+        'subType is only allowed when category is DISRUPTION and subCategory is INFRASTRUCTURE_FAULT.',
+      );
+    }
 
     if (dto.category === ReportCategory.DELAY) {
       if (!dto.destinationStationId || !dto.destinationStationId.trim()) {
@@ -133,7 +284,7 @@ export class ReportsService {
         );
       }
 
-      if (!lineInput) {
+      if (!rawLineInput) {
         throw new BadRequestException(
           'lineName is required when reporting a DELAY.',
         );
@@ -150,12 +301,20 @@ export class ReportsService {
         );
       }
 
+      // Check line against station.lineNames if configured
+      if (stationLines.length > 0 && !matchedStationLine) {
+        throw new BadRequestException(
+          `Station "${station.name}" does not serve line "${rawLineInput}". Served lines: ${stationLines.join(', ')}`,
+        );
+      }
+
       // Check destination against station.validDestinations if configured
       const validDestinations = Array.isArray(station.validDestinations)
         ? (station.validDestinations as any[])
         : [];
 
       if (validDestinations.length > 0) {
+        const cleanInput = normalizeLineToken(lineInput!);
         const isValidDest = validDestinations.some((d) => {
           const matchesStation =
             d === validatedDestStation.id ||
@@ -172,16 +331,8 @@ export class ReportsService {
           }
 
           // If entry specifies lineName and user supplied a line, ensure the line matches as well
-          if (d?.lineName && lineInput) {
-            const cleanInput = lineInput
-              .toLowerCase()
-              .replace(/^(krl|mrt|lrt|tj)-/i, '')
-              .replace(/\s+/g, '-');
-            const cleanDestLine = d.lineName
-              .toLowerCase()
-              .replace(/^(krl|mrt|lrt|tj)-/i, '')
-              .replace(/\s+/g, '-');
-
+          if (d?.lineName) {
+            const cleanDestLine = normalizeLineToken(d.lineName);
             return (
               cleanInput === cleanDestLine ||
               cleanInput.includes(cleanDestLine) ||
@@ -195,34 +346,6 @@ export class ReportsService {
         if (!isValidDest) {
           throw new BadRequestException(
             `Station "${validatedDestStation.name}" is not a valid destination/terminus for "${station.name}".`,
-          );
-        }
-      }
-
-      // Check line against station.lineNames if configured
-      const stationLines = station.lineNames || [];
-      if (stationLines.length > 0) {
-        const cleanInput = lineInput
-          .toLowerCase()
-          .replace(/^(krl|mrt|lrt|tj)-/i, '')
-          .replace(/\s+/g, '-');
-
-        const isValidLine = stationLines.some((l) => {
-          const cleanLine = l
-            .toLowerCase()
-            .replace(/^(krl|mrt|lrt|tj)-/i, '')
-            .replace(/\s+/g, '-');
-
-          return (
-            cleanLine === cleanInput ||
-            cleanLine.includes(cleanInput) ||
-            cleanInput.includes(cleanLine)
-          );
-        });
-
-        if (!isValidLine) {
-          throw new BadRequestException(
-            `Station "${station.name}" does not serve line "${lineInput}". Served lines: ${stationLines.join(', ')}`,
           );
         }
       }
@@ -259,6 +382,9 @@ export class ReportsService {
         dto.category === ReportCategory.DISRUPTION
       ) {
         whereClause.subCategory = dto.subCategory;
+        if (dto.category === ReportCategory.DISRUPTION && resolvedSubType) {
+          whereClause.subType = resolvedSubType;
+        }
       }
 
       const existingReport = await tx.disruptionReport.findFirst({
@@ -330,16 +456,28 @@ export class ReportsService {
           ? ReportStatus.PENDING_QUORUM
           : ReportStatus.ACTIVE;
 
-      const newReport = await tx.disruptionReport.create({
+      const isStationClosedReport =
+        dto.category === ReportCategory.DISRUPTION
+          ? Boolean(dto.isStationClosed ?? dto.isSkippedOrClosed ?? false)
+          : false;
+
+      const isLineBlockedReport =
+        dto.category === ReportCategory.DISRUPTION
+          ? (dto.isLineBlocked ?? null)
+          : null;
+
+      let newReport = await tx.disruptionReport.create({
         data: {
           userId,
           stationId: dto.stationId,
           category: dto.category,
           subCategory: dto.subCategory,
+          subType: resolvedSubType,
           note: dto.note?.trim() || null,
           lineId: lineInput,
           destinationStationId: dto.destinationStationId?.trim() || null,
-          isSkippedOrClosed: dto.isSkippedOrClosed ?? false,
+          isSkippedOrClosed: isStationClosedReport,
+          isLineBlocked: isLineBlockedReport,
           isResolution: false,
           userLatitude: dto.userLatitude,
           userLongitude: dto.userLongitude,
@@ -366,19 +504,24 @@ export class ReportsService {
       } else if (dto.category === ReportCategory.DELAY) {
         // No ALL:ALL fallback: lineInput and destinationStationId are guaranteed
         const delayKey = `${lineInput}:${validatedDestStation.id}`;
+        const existingDelay = delayState[delayKey];
+        const isExistingDelayActive =
+          existingDelay?.expiresAt && new Date(existingDelay.expiresAt) > now;
 
-        const currentDelay = delayState[delayKey] || {
-          lineName: lineInput,
-          lineId: lineInput,
-          destinationStationId: validatedDestStation.id,
-          destinationName: validatedDestStation.name,
-          minorCount: 0,
-          mediumCount: 0,
-          majorCount: 0,
-          resolvedCount: 0,
-          topNotes: [],
-          expiresAt: expiresAt.toISOString(),
-        };
+        const currentDelay = isExistingDelayActive
+          ? existingDelay
+          : {
+              lineName: lineInput,
+              lineId: lineInput,
+              destinationStationId: validatedDestStation.id,
+              destinationName: validatedDestStation.name,
+              minorCount: 0,
+              mediumCount: 0,
+              majorCount: 0,
+              resolvedCount: 0,
+              topNotes: [],
+              expiresAt: expiresAt.toISOString(),
+            };
 
         if (dto.subCategory === ReportSubCategory.MINOR) {
           currentDelay.minorCount = (Number(currentDelay.minorCount) || 0) + 1;
@@ -428,43 +571,158 @@ export class ReportsService {
         currentFacility.expiresAt = expiresAt.toISOString();
         facilityState[facilityKey] = currentFacility;
       } else if (dto.category === ReportCategory.DISRUPTION) {
-        const disruptionKey = dto.subCategory;
-        const currentDisruption = disruptionState[disruptionKey] || {
-          subCategory: dto.subCategory,
-          reportCount: 0,
-          resolvedCount: 0,
-          status: 'PENDING_QUORUM',
-          isSkippedOrClosed: false,
-          affectedLineIds: [],
-          topNote: null,
-          topNotes: [],
-          startedAt: now.toISOString(),
-          expiresAt: expiresAt.toISOString(),
-        };
+        const disruptionKey = resolvedSubType
+          ? `${dto.subCategory}:${resolvedSubType}`
+          : dto.subCategory;
+        const existingDisruption = disruptionState[disruptionKey];
+        const isExistingDisruptionActive =
+          existingDisruption?.expiresAt &&
+          new Date(existingDisruption.expiresAt) > now;
 
-        currentDisruption.reportCount =
-          (Number(currentDisruption.reportCount) || 0) + 1;
+        // Rolling 2h window: count only non-expired reports belonging to this incident window.
+        // If starting fresh (expired or previously cleared), seed strictly from this new report.
+        const windowRows = isExistingDisruptionActive
+          ? await tx.disruptionReport.findMany({
+              where: {
+                stationId: dto.stationId,
+                category: ReportCategory.DISRUPTION,
+                subCategory: dto.subCategory,
+                ...(resolvedSubType ? { subType: resolvedSubType } : {}),
+                isResolution: false,
+                expiresAt: { gt: now },
+                ...(existingDisruption.startedAt
+                  ? { createdAt: { gte: new Date(existingDisruption.startedAt) } }
+                  : {}),
+              },
+              select: {
+                id: true,
+                status: true,
+                isSkippedOrClosed: true,
+                isLineBlocked: true,
+                expiresAt: true,
+                lineId: true,
+                destinationStationId: true,
+              },
+            })
+          : [
+              {
+                id: newReport.id,
+                status: newReport.status,
+                isSkippedOrClosed: isStationClosedReport,
+                isLineBlocked: isLineBlockedReport,
+                expiresAt,
+                lineId: lineInput,
+                destinationStationId: dto.destinationStationId?.trim() || null,
+              },
+            ];
 
-        if (dto.isSkippedOrClosed) {
-          currentDisruption.isSkippedOrClosed = true;
+        // Ensure the newly created report is always represented even if DB mocks omit it
+        if (
+          isExistingDisruptionActive &&
+          !windowRows.some((r) => r.id === newReport.id)
+        ) {
+          windowRows.push({
+            id: newReport.id,
+            status: newReport.status,
+            isSkippedOrClosed: isStationClosedReport,
+            isLineBlocked: isLineBlockedReport,
+            expiresAt,
+            lineId: lineInput,
+            destinationStationId: dto.destinationStationId?.trim() || null,
+          });
         }
 
-        if (lineInput) {
-          const lines: string[] = Array.isArray(currentDisruption.affectedLineIds)
-            ? currentDisruption.affectedLineIds
-            : [];
-          if (!lines.includes(lineInput)) {
-            lines.push(lineInput);
+        const reportCount = windowRows.length;
+        const isQuorumReached = reportCount >= 3;
+        const stationClosedCount = windowRows.filter((r) => r.isSkippedOrClosed).length;
+        const isStationClosed = stationClosedCount >= 3;
+        const lineBlockedVotes = windowRows.filter((r) => r.isLineBlocked === true).length;
+
+        const defaults = getDisruptionDefaults(
+          dto.subCategory,
+          resolvedSubType,
+          isStationClosed,
+        );
+
+        // PUBLIC_SECURITY / OTHERS default to isLineBlocked=false unless 3 votes flag it true
+        // (or station is closed). POWER_OUTAGE stays station-only (false).
+        const isLineBlocked =
+          dto.subCategory === ReportSubCategory.PUBLIC_SECURITY ||
+          dto.subCategory === ReportSubCategory.OTHERS
+            ? defaults.isLineBlocked || lineBlockedVotes >= 3
+            : defaults.isLineBlocked;
+
+        const affectedLineIds = Array.from(
+          new Set(
+            windowRows
+              .map((r) => r.lineId)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+        const latestExpiresAt = new Date(
+          Math.max(...windowRows.map((r) => new Date(r.expiresAt).getTime())),
+        );
+
+        // Promote PENDING_QUORUM audit rows to ACTIVE once quorum is reached
+        if (isQuorumReached) {
+          const pendingIds = windowRows
+            .filter((r) => r.status === ReportStatus.PENDING_QUORUM)
+            .map((r) => r.id);
+
+          if (pendingIds.length > 0) {
+            await tx.disruptionReport.updateMany({
+              where: { id: { in: pendingIds } },
+              data: { status: ReportStatus.ACTIVE },
+            });
+            if (pendingIds.includes(newReport.id)) {
+              newReport = { ...newReport, status: ReportStatus.ACTIVE };
+            }
           }
-          currentDisruption.affectedLineIds = lines;
         }
 
-        // Standardize topNotes array (deduplicated, max 3)
-        currentDisruption.topNotes = addTopNote(currentDisruption.topNotes, dto.note);
+        const baseDisruption = isExistingDisruptionActive
+          ? existingDisruption
+          : {
+              subCategory: dto.subCategory,
+              subType: resolvedSubType,
+              reportCount: 0,
+              resolvedCount: 0,
+              status: 'PENDING_QUORUM',
+              isStationClosed: false,
+              isSkippedOrClosed: false,
+              isLineBlocked: defaults.isLineBlocked,
+              directionScope: defaults.directionScope,
+              mergeScope: defaults.mergeScope,
+              destinationStationId:
+                resolvedSubType === InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN
+                  ? (validatedDestStation?.id ?? null)
+                  : null,
+              affectedLineIds: [],
+              topNote: null,
+              topNotes: [],
+              startedAt: now.toISOString(),
+              expiresAt: latestExpiresAt.toISOString(),
+            };
+
+        const currentDisruption = {
+          ...baseDisruption,
+          subType: resolvedSubType,
+          reportCount,
+          status: isQuorumReached ? 'ACTIVE' : 'PENDING_QUORUM',
+          isStationClosed,
+          isSkippedOrClosed: isStationClosed,
+          isLineBlocked,
+          directionScope: defaults.directionScope,
+          mergeScope: defaults.mergeScope,
+          destinationStationId:
+            resolvedSubType === InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN
+              ? (validatedDestStation?.id ?? baseDisruption.destinationStationId ?? null)
+              : null,
+          affectedLineIds,
+          topNotes: addTopNote(baseDisruption.topNotes, dto.note),
+          expiresAt: latestExpiresAt.toISOString(),
+        };
         currentDisruption.topNote = currentDisruption.topNotes[0] || null;
-        currentDisruption.expiresAt = expiresAt.toISOString();
-        currentDisruption.status =
-          currentDisruption.reportCount >= 3 ? 'ACTIVE' : 'PENDING_QUORUM';
         disruptionState[disruptionKey] = currentDisruption;
       }
 
@@ -511,25 +769,37 @@ export class ReportsService {
    */
   async getGlobalFeed(): Promise<MergedFeedCard[]> {
     const now = new Date();
-    const [allStations, liveStatuses, activeCrowdGroups] = await Promise.all([
-      this.prisma.station.findMany(),
-      this.prisma.stationLiveStatus.findMany({
-        include: {
-          station: true,
-        },
-      }),
-      this.prisma.disruptionReport.groupBy({
-        by: ['stationId', 'subCategory'],
-        where: {
-          category: ReportCategory.CROWD,
-          status: ReportStatus.ACTIVE,
-          isResolution: false,
-          expiresAt: { gt: now },
-        },
-        _count: { _all: true },
-        _max: { updatedAt: true },
-      }),
-    ]);
+    const [allStations, liveStatuses, activeCrowdGroups, activeDelayGroups] =
+      await Promise.all([
+        this.prisma.station.findMany(),
+        this.prisma.stationLiveStatus.findMany({
+          include: {
+            station: true,
+          },
+        }),
+        this.prisma.disruptionReport.groupBy({
+          by: ['stationId', 'subCategory'],
+          where: {
+            category: ReportCategory.CROWD,
+            status: ReportStatus.ACTIVE,
+            isResolution: false,
+            expiresAt: { gt: now },
+          },
+          _count: { _all: true },
+          _max: { updatedAt: true },
+        }),
+        this.prisma.disruptionReport.groupBy({
+          by: ['stationId', 'lineId', 'destinationStationId', 'subCategory'],
+          where: {
+            category: ReportCategory.DELAY,
+            status: ReportStatus.ACTIVE,
+            isResolution: false,
+            expiresAt: { gt: now },
+          },
+          _count: { _all: true },
+          _max: { expiresAt: true },
+        }),
+      ]);
 
     const rollingCrowdByStation = new Map<string, Record<string, any>>();
     for (const group of activeCrowdGroups) {
@@ -551,10 +821,70 @@ export class ReportsService {
       rollingCrowdByStation.set(group.stationId, current);
     }
 
-    const effectiveLiveStatuses = liveStatuses.map((ls) => ({
-      ...ls,
-      crowdState: rollingCrowdByStation.get(ls.stationId) || {},
-    }));
+    const rollingDelaysByStation = new Map<
+      string,
+      Map<
+        string,
+        {
+          minorCount: number;
+          mediumCount: number;
+          majorCount: number;
+          expiresAt: string | null;
+        }
+      >
+    >();
+    for (const group of activeDelayGroups) {
+      if (!group.lineId || !group.destinationStationId) continue;
+      const key = `${group.lineId}:${group.destinationStationId}`;
+      const stationMap = rollingDelaysByStation.get(group.stationId) || new Map();
+      const current = stationMap.get(key) || {
+        minorCount: 0,
+        mediumCount: 0,
+        majorCount: 0,
+        expiresAt: null as string | null,
+      };
+      if (group.subCategory === ReportSubCategory.MINOR) {
+        current.minorCount += group._count._all;
+      } else if (group.subCategory === ReportSubCategory.MEDIUM) {
+        current.mediumCount += group._count._all;
+      } else if (group.subCategory === ReportSubCategory.MAJOR) {
+        current.majorCount += group._count._all;
+      }
+      const maxExp = group._max?.expiresAt
+        ? new Date(group._max.expiresAt).toISOString()
+        : null;
+      if (maxExp && (!current.expiresAt || maxExp > current.expiresAt)) {
+        current.expiresAt = maxExp;
+      }
+      stationMap.set(key, current);
+      rollingDelaysByStation.set(group.stationId, stationMap);
+    }
+
+    const effectiveLiveStatuses = liveStatuses.map((ls) => {
+      const rawDelays = (ls.delayState as Record<string, any>) || {};
+      const stationRollingDelays = rollingDelaysByStation.get(ls.stationId);
+      const effectiveDelays: Record<string, any> = {};
+
+      if (stationRollingDelays) {
+        for (const [key, counts] of stationRollingDelays.entries()) {
+          const meta = rawDelays[key];
+          if (!meta) continue; // Cleared by resolution quorum
+          effectiveDelays[key] = {
+            ...meta,
+            minorCount: counts.minorCount,
+            mediumCount: counts.mediumCount,
+            majorCount: counts.majorCount,
+            expiresAt: counts.expiresAt,
+          };
+        }
+      }
+
+      return {
+        ...ls,
+        crowdState: rollingCrowdByStation.get(ls.stationId) || {},
+        delayState: effectiveDelays,
+      };
+    });
 
     return this.eventMergingService.synthesizeFeed(
       allStations,
@@ -579,11 +909,13 @@ export class ReportsService {
         id: true,
         category: true,
         subCategory: true,
+        subType: true,
         note: true,
         stationId: true,
         lineId: true,
         destinationStationId: true,
         isSkippedOrClosed: true,
+        isLineBlocked: true,
         isResolution: true,
         status: true,
         expiresAt: true,
@@ -608,11 +940,13 @@ export class ReportsService {
         id: true,
         category: true,
         subCategory: true,
+        subType: true,
         note: true,
         stationId: true,
         lineId: true,
         destinationStationId: true,
         isSkippedOrClosed: true,
+        isLineBlocked: true,
         isResolution: true,
         status: true,
         expiresAt: true,

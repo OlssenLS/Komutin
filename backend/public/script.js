@@ -1,0 +1,1623 @@
+'use strict';
+
+// --- Inline Vector Icons (No Emojis) ---
+const ICONS = {
+  train:
+    '<svg class="preset-train-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 10h14M9 17l-2 4M15 17l2 4M9.5 13.5h.01M14.5 13.5h.01"/></svg>',
+  bolt:
+    '<svg class="impact-svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>',
+  users:
+    '<svg class="impact-svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.2"/><path d="M16 14.5a4.5 4.5 0 0 1 5 4.5"/></svg>',
+  arrowUp:
+    '<svg viewBox="0 0 12 12" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M6 2l4.5 6h-9L6 2z"/></svg>',
+  arrowDown:
+    '<svg viewBox="0 0 12 12" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M6 10L1.5 4h9L6 10z"/></svg>',
+};
+
+// --- Global State ---
+let testTokens = [];
+let activeToken = '';
+let activeUser = {
+  name: 'Operator Alpha',
+  username: 'sim_alpha',
+  email: 'simulator_alpha@komutin.com',
+  points: 0,
+};
+let customUser = null;
+let stations = [];
+let tracks = [];
+let globalFeed = [];
+let selectedStation = null;
+let selectedReportTab = 'CROWD';
+let hoveredStation = null;
+let animFrameId = null;
+
+const PRESET_STATION_NAMES = [
+  'Stasiun Manggarai',
+  'Stasiun Bekasi Timur',
+  'Stasiun Jakarta Kota',
+  'Stasiun Sudirman',
+  'Stasiun Tanah Abang',
+  'Stasiun MRT Dukuh Atas BNI',
+  'Stasiun LRT Manggarai',
+  'Stasiun Tanjung Barat',
+];
+
+const BBOX = {
+  minLon: 106.20,
+  maxLon: 107.20,
+  minLat: -6.65,
+  maxLat: -6.08,
+};
+
+const transform = {
+  scale: 0.9,
+  offsetX: 0,
+  offsetY: 0,
+  isDragging: false,
+  startX: 0,
+  startY: 0,
+};
+
+const LINE_COLORS = {
+  'Bogor Line': '#DC2626',
+  'Bogor Line (Nambo)': '#DC2626',
+  'Cikarang Line': '#0284C7',
+  'Rangkasbitung Line': '#65A30D',
+  'Tangerang Line': '#B45309',
+  'Tanjung Priok Line': '#DB2777',
+  'North South Line': '#1D4ED8',
+  'Bekasi Line': '#059669',
+  'Cibubur Line': '#1E40AF',
+  'Southern Line': '#EA580C',
+  'Soekarno-Hatta Line': '#3730A3',
+};
+
+const canvas = document.getElementById('transit-canvas');
+const ctx = canvas.getContext('2d');
+const canvasContainer = document.getElementById('canvas-container');
+
+const worldWidth = () => 1800;
+const worldHeight = () => 1200;
+
+function getLineColor(lineName, fallbackColor) {
+  return LINE_COLORS[lineName] || fallbackColor || '#2563EB';
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showToast(message) {
+  const toast = document.getElementById('toast');
+  toast.textContent = message;
+  toast.classList.add('show');
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => toast.classList.remove('show'), 3200);
+}
+
+// --- Geo & Projection ---
+function latLonToWorld(lat, lon) {
+  const x = ((lon - BBOX.minLon) / (BBOX.maxLon - BBOX.minLon)) * worldWidth();
+  const y = ((BBOX.maxLat - lat) / (BBOX.maxLat - BBOX.minLat)) * worldHeight();
+  return { x, y };
+}
+
+function worldToScreen(wx, wy) {
+  return {
+    x: wx * transform.scale + transform.offsetX,
+    y: wy * transform.scale + transform.offsetY,
+  };
+}
+
+function screenToWorld(sx, sy) {
+  return {
+    x: (sx - transform.offsetX) / transform.scale,
+    y: (sy - transform.offsetY) / transform.scale,
+  };
+}
+
+function calculateHaversine(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const rLat1 = toRad(lat1);
+  const rLat2 = toRad(lat2);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(rLat1) * Math.cos(rLat2) * Math.sin(dLon / 2) ** 2;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 10) / 10;
+}
+
+function cleanStationLabel(name) {
+  return name
+    .replace(/^Stasiun (MRT |LRT )?/, '')
+    .split(' Bank ')[0]
+    .split(' Summarecon')[0]
+    .split(' BCA')[0]
+    .split(' Visa')[0]
+    .split(' Indomaret')[0]
+    .split(' TUKU')[0]
+    .split(' Mastercard')[0]
+    .split(' Mandiri')[0]
+    .split(' Astra')[0]
+    .split(' BNI')[0];
+}
+
+// --- Canvas Rendering (Sleek Light-Mode Neobrutalist, zero blur) ---
+function resizeCanvas() {
+  if (!canvasContainer) return;
+  canvas.width = canvasContainer.clientWidth;
+  canvas.height = canvasContainer.clientHeight;
+  draw();
+}
+window.addEventListener('resize', resizeCanvas);
+
+function draw() {
+  if (!canvas.width || !canvas.height) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawTracks();
+  drawHighlightedEventCorridors();
+  drawStations();
+
+  if (hoveredStation && !transform.isDragging) {
+    drawTooltip(hoveredStation);
+  }
+}
+
+function drawTracks() {
+  if (!tracks.length) return;
+  const stationMap = new Map(stations.map((s) => [s.name, s]));
+
+  // Keep strokes sleek and readable across dense hubs (Dukuh Atas, Sudirman, Manggarai)
+  const innerWidth = Math.max(2.6, Math.min(4.5, 2.8 * Math.pow(transform.scale, 0.35)));
+  const casingWidth = innerWidth + 2.2;
+
+  tracks.forEach((track) => {
+    const color = getLineColor(track.line, track.color);
+    const points = [];
+    track.stationNames.forEach((name) => {
+      const s = stationMap.get(name);
+      if (s) {
+        const w = latLonToWorld(s.latitude, s.longitude);
+        points.push(worldToScreen(w.x, w.y));
+      }
+    });
+    if (points.length < 2) return;
+
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    // Subtle dark casing (1.1px per side)
+    ctx.beginPath();
+    points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.strokeStyle = '#18181B';
+    ctx.lineWidth = casingWidth;
+    ctx.stroke();
+
+    // Inner transit line color
+    ctx.beginPath();
+    points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = innerWidth;
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawHighlightedEventCorridors() {
+  if (!globalFeed.length || !stations.length) return;
+  const stationMap = new Map(stations.map((s) => [s.name, s]));
+  const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 260);
+  const highlightWidth = Math.max(5.5, Math.min(7.5, 5.8 * Math.pow(transform.scale, 0.3)));
+
+  globalFeed.forEach((card) => {
+    const isCorridor =
+      card.type === 'CORRIDOR_EVENT' ||
+      card.type === 'MULTI_LINE_EVENT' ||
+      card.type === 'MASSIVE_DELAY_EVENT';
+    if (!isCorridor) return;
+
+    const affIds = new Set(
+      card.affectedStationIds?.length ? card.affectedStationIds : [card.stationId]
+    );
+    if (affIds.size < 2) return;
+
+    const isDelay = card.type === 'MASSIVE_DELAY_EVENT';
+    const color = isDelay ? '#F59E0B' : '#E14942';
+
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.65 + 0.35 * pulse;
+    ctx.lineWidth = highlightWidth;
+
+    tracks.forEach((track) => {
+      for (let i = 0; i < track.stationNames.length - 1; i++) {
+        const s1 = stationMap.get(track.stationNames[i]);
+        const s2 = stationMap.get(track.stationNames[i + 1]);
+        if (s1 && s2 && affIds.has(s1.id) && affIds.has(s2.id)) {
+          const w1 = latLonToWorld(s1.latitude, s1.longitude);
+          const w2 = latLonToWorld(s2.latitude, s2.longitude);
+          const p1 = worldToScreen(w1.x, w1.y);
+          const p2 = worldToScreen(w2.x, w2.y);
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+        }
+      }
+    });
+
+    if (card.type === 'MULTI_LINE_EVENT') {
+      const affStations = stations.filter((s) => affIds.has(s.id));
+      ctx.strokeStyle = '#18181B';
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 2;
+      for (let i = 0; i < affStations.length; i++) {
+        for (let j = i + 1; j < affStations.length; j++) {
+          const u = affStations[i];
+          const v = affStations[j];
+          if (calculateHaversine(u.latitude, u.longitude, v.latitude, v.longitude) <= 400) {
+            const w1 = latLonToWorld(u.latitude, u.longitude);
+            const w2 = latLonToWorld(v.latitude, v.longitude);
+            const p1 = worldToScreen(w1.x, w1.y);
+            const p2 = worldToScreen(w2.x, w2.y);
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    ctx.restore();
+  });
+}
+
+function drawStations() {
+  const disruptionIds = new Set();
+  const delayIds = new Set();
+
+  globalFeed.forEach((f) => {
+    const ids = f.affectedStationIds?.length ? f.affectedStationIds : [f.stationId];
+    if (f.type === 'MASSIVE_DELAY_EVENT') {
+      ids.forEach((id) => delayIds.add(id));
+    } else {
+      ids.forEach((id) => disruptionIds.add(id));
+    }
+  });
+
+  stations.forEach((s, idx) => {
+    const w = latLonToWorld(s.latitude, s.longitude);
+    const p = worldToScreen(w.x, w.y);
+    if (p.x < -80 || p.x > canvas.width + 80 || p.y < -80 || p.y > canvas.height + 80) return;
+
+    const isDisrupted = disruptionIds.has(s.id);
+    const isDelay = !isDisrupted && delayIds.has(s.id);
+    const isSelected = selectedStation?.id === s.id;
+    const isHovered = hoveredStation?.id === s.id;
+
+    // Compact 7px-10px diameter circular nodes
+    const radius = s.isTransitHub ? 4.8 : 3.7;
+
+    if (isDisrupted || isDelay) {
+      const pulseR = radius + 6 + Math.sin(Date.now() / 300) * 3;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, pulseR, 0, Math.PI * 2);
+      ctx.fillStyle = isDisrupted ? 'rgba(225, 73, 66, 0.2)' : 'rgba(245, 158, 11, 0.24)';
+      ctx.strokeStyle = isDisrupted ? '#E14942' : '#F59E0B';
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (isSelected) {
+      ctx.save();
+      ctx.strokeStyle = '#2563EB';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, radius + 6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = isDisrupted
+      ? '#E14942'
+      : isDelay
+        ? '#F59E0B'
+        : isSelected
+          ? '#2563EB'
+          : s.isTransitHub
+            ? '#FFFBEB'
+            : '#FFFFFF';
+    ctx.strokeStyle = '#18181B';
+    ctx.lineWidth = 2;
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    const showLabel =
+      isSelected ||
+      isHovered ||
+      isDisrupted ||
+      isDelay ||
+      (s.isTransitHub && transform.scale > 0.72) ||
+      transform.scale > 1.3;
+
+    if (showLabel) {
+      const label = cleanStationLabel(s.name);
+      const fontSize = Math.max(9.5, Math.min(11, 10 * Math.pow(transform.scale, 0.15)));
+      ctx.save();
+      ctx.font = `800 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+      const placeLeft = idx % 2 === 1 && !isSelected;
+      const textX = placeLeft ? p.x - radius - 7 : p.x + radius + 7;
+      ctx.textAlign = placeLeft ? 'right' : 'left';
+      ctx.textBaseline = 'middle';
+
+      const wText = ctx.measureText(label).width;
+      const padX = 4;
+      const bgW = wText + padX * 2;
+      const bgH = fontSize + 4;
+      const bgX = placeLeft ? textX - wText - padX : textX - padX;
+      const bgY = p.y - bgH / 2;
+
+      ctx.fillStyle = isSelected ? '#2563EB' : isDisrupted ? '#E14942' : '#FFFFFF';
+      ctx.strokeStyle = '#18181B';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(bgX, bgY, bgW, bgH, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isSelected || isDisrupted ? '#FFFFFF' : '#18181B';
+      ctx.fillText(label, textX, p.y + 0.5);
+      ctx.restore();
+    }
+  });
+}
+
+function drawTooltip(s) {
+  const w = latLonToWorld(s.latitude, s.longitude);
+  const p = worldToScreen(w.x, w.y);
+  const title = s.name;
+  const sub = (s.lineNames || []).join(' / ');
+
+  ctx.save();
+  ctx.font = '800 11.5px "Plus Jakarta Sans", sans-serif';
+  const w1 = ctx.measureText(title).width;
+  ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
+  const w2 = ctx.measureText(sub).width;
+  const boxW = Math.max(w1, w2) + 20;
+  const boxH = 42;
+  const bx = p.x - boxW / 2;
+  const by = p.y - 56;
+
+  // Hard offset shadow
+  ctx.fillStyle = '#18181B';
+  ctx.beginPath();
+  ctx.roundRect(bx + 3, by + 3, boxW, boxH, 9);
+  ctx.fill();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = '#18181B';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, boxW, boxH, 9);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#18181B';
+  ctx.font = '800 11.5px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(title, p.x, by + 17);
+  ctx.fillStyle = '#52525B';
+  ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(sub, p.x, by + 31);
+  ctx.restore();
+}
+
+function startAnimationLoopIfNeeded() {
+  if (globalFeed.length > 0 && !animFrameId) {
+    const loop = () => {
+      draw();
+      if (globalFeed.length > 0) {
+        animFrameId = requestAnimationFrame(loop);
+      } else {
+        animFrameId = null;
+      }
+    };
+    animFrameId = requestAnimationFrame(loop);
+  } else if (!globalFeed.length && animFrameId) {
+    cancelAnimationFrame(animFrameId);
+    animFrameId = null;
+    draw();
+  }
+}
+
+// --- Canvas Interaction ---
+canvasContainer.addEventListener('mousedown', (e) => {
+  if (e.button === 0 || e.button === 1) {
+    transform.isDragging = true;
+    transform.startX = e.clientX - transform.offsetX;
+    transform.startY = e.clientY - transform.offsetY;
+  }
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (transform.isDragging) {
+    transform.offsetX = e.clientX - transform.startX;
+    transform.offsetY = e.clientY - transform.startY;
+    draw();
+    return;
+  }
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+
+  let closest = null;
+  let minDist = 16;
+  stations.forEach((s) => {
+    const w = latLonToWorld(s.latitude, s.longitude);
+    const p = worldToScreen(w.x, w.y);
+    const dist = Math.hypot(p.x - mx, p.y - my);
+    if (dist < minDist) {
+      minDist = dist;
+      closest = s;
+    }
+  });
+
+  if (closest !== hoveredStation) {
+    hoveredStation = closest;
+    canvas.style.cursor = closest ? 'pointer' : 'grab';
+    draw();
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  transform.isDragging = false;
+});
+
+canvasContainer.addEventListener('click', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+
+  let clicked = null;
+  let minDist = 20;
+  stations.forEach((s) => {
+    const w = latLonToWorld(s.latitude, s.longitude);
+    const p = worldToScreen(w.x, w.y);
+    const dist = Math.hypot(p.x - mx, p.y - my);
+    if (dist < minDist) {
+      minDist = dist;
+      clicked = s;
+    }
+  });
+
+  if (clicked) {
+    selectStation(clicked);
+    switchRightPane('inspector');
+  }
+});
+
+canvasContainer.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const delta = Math.max(-80, Math.min(80, e.deltaY));
+  const zoomFactor = Math.exp(-delta * 0.0012);
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const world = screenToWorld(mx, my);
+
+  transform.scale = Math.max(0.35, Math.min(6.5, transform.scale * zoomFactor));
+  transform.offsetX = mx - world.x * transform.scale;
+  transform.offsetY = my - world.y * transform.scale;
+  draw();
+}, { passive: false });
+
+document.getElementById('btn-zoom-in').addEventListener('click', () => zoomCenter(1.18));
+document.getElementById('btn-zoom-out').addEventListener('click', () => zoomCenter(0.85));
+document.getElementById('btn-zoom-reset').addEventListener('click', resetViewToCenter);
+
+function zoomCenter(factor) {
+  const cx = canvas.width / 2;
+  const cy = canvas.height / 2;
+  const world = screenToWorld(cx, cy);
+  transform.scale = Math.max(0.35, Math.min(6.5, transform.scale * factor));
+  transform.offsetX = cx - world.x * transform.scale;
+  transform.offsetY = cy - world.y * transform.scale;
+  draw();
+}
+
+function resetViewToCenter() {
+  const centerWorld = latLonToWorld(-6.21, 106.84);
+  transform.scale = 0.9;
+  transform.offsetX = canvas.width / 2 - centerWorld.x * transform.scale;
+  transform.offsetY = canvas.height / 2 - centerWorld.y * transform.scale;
+  draw();
+}
+
+function focusStationsOnMap(targetStations) {
+  if (!targetStations.length) return;
+  if (targetStations.length === 1) {
+    const w = latLonToWorld(targetStations[0].latitude, targetStations[0].longitude);
+    transform.scale = Math.max(1.8, transform.scale);
+    transform.offsetX = canvas.width / 2 - w.x * transform.scale;
+    transform.offsetY = canvas.height / 2 - w.y * transform.scale;
+    draw();
+    return;
+  }
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  targetStations.forEach((s) => {
+    const w = latLonToWorld(s.latitude, s.longitude);
+    minX = Math.min(minX, w.x);
+    maxX = Math.max(maxX, w.x);
+    minY = Math.min(minY, w.y);
+    maxY = Math.max(maxY, w.y);
+  });
+
+  const spanX = Math.max(100, maxX - minX);
+  const spanY = Math.max(100, maxY - minY);
+  const fitX = (canvas.width * 0.65) / spanX;
+  const fitY = (canvas.height * 0.65) / spanY;
+  transform.scale = Math.min(2.0, Math.max(0.7, Math.min(fitX, fitY)));
+  transform.offsetX = canvas.width / 2 - ((minX + maxX) / 2) * transform.scale;
+  transform.offsetY = canvas.height / 2 - ((minY + maxY) / 2) * transform.scale;
+  draw();
+}
+
+// --- Preset Station Grid & Search ---
+function renderPresetGrid() {
+  const grid = document.getElementById('station-preset-grid');
+  if (!grid) return;
+
+  const picked = [];
+  PRESET_STATION_NAMES.forEach((name) => {
+    const found = stations.find((s) => s.name === name);
+    if (found) picked.push(found);
+  });
+
+  if (!picked.length) {
+    stations.slice(0, 8).forEach((s) => picked.push(s));
+  }
+
+  grid.innerHTML = picked
+    .map((s) => {
+      const lines = s.lineNames?.length ? s.lineNames : ['Bogor Line'];
+      const strip = lines
+        .slice(0, 3)
+        .map(
+          (l) =>
+            `<span class="preset-strip-seg" style="background:${getLineColor(l)}"></span>`
+        )
+        .join('');
+      const selectedClass = selectedStation?.id === s.id ? 'selected' : '';
+      return `
+        <button type="button" class="preset-pill ${selectedClass}" data-station-id="${escapeHtml(s.id)}">
+          <span class="preset-strip" aria-hidden="true">${strip}</span>
+          ${ICONS.train}
+          <span class="preset-name">${escapeHtml(cleanStationLabel(s.name))}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  grid.querySelectorAll('.preset-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = stations.find((item) => item.id === btn.dataset.stationId);
+      if (s) {
+        selectStation(s);
+        focusStationsOnMap([s]);
+        switchRightPane('inspector');
+      }
+    });
+  });
+}
+
+function renderSearchResults(query) {
+  const box = document.getElementById('search-results');
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    box.innerHTML = '';
+    return;
+  }
+
+  const matches = stations
+    .filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        (s.lineNames || []).some((l) => l.toLowerCase().includes(q))
+    )
+    .slice(0, 8);
+
+  if (!matches.length) {
+    box.innerHTML = '<div class="empty-hint">No matching stations found.</div>';
+    return;
+  }
+
+  box.innerHTML = matches
+    .map(
+      (s) => `
+      <button type="button" class="search-item" data-station-id="${escapeHtml(s.id)}">
+        <span>${escapeHtml(s.name)}</span>
+        <span class="search-item-lines">${escapeHtml((s.lineNames || []).join(', '))}</span>
+      </button>
+    `
+    )
+    .join('');
+
+  box.querySelectorAll('.search-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = stations.find((item) => item.id === btn.dataset.stationId);
+      if (s) {
+        selectStation(s);
+        focusStationsOnMap([s]);
+        switchRightPane('inspector');
+      }
+    });
+  });
+}
+
+document.getElementById('station-search-input').addEventListener('input', (e) => {
+  renderSearchResults(e.target.value);
+});
+
+// --- Station Inspector & Forms ---
+function getDestinationOptions(station) {
+  if (Array.isArray(station.validDestinations) && station.validDestinations.length > 0) {
+    return station.validDestinations.map((d) => {
+      if (typeof d === 'string') {
+        const match = stations.find((s) => s.id === d);
+        return {
+          lineName: station.lineNames?.[0] || 'KRL',
+          destinationStationId: d,
+          destinationName: match ? match.name : d,
+        };
+      }
+      return {
+        lineName: d.lineName || station.lineNames?.[0] || 'KRL',
+        destinationStationId: d.destinationStationId || d.id,
+        destinationName: d.destinationName || d.name || d.destinationStationId || d.id,
+      };
+    });
+  }
+  return stations
+    .filter((s) => s.id !== station.id)
+    .map((s) => ({
+      lineName: station.lineNames?.[0] || 'KRL',
+      destinationStationId: s.id,
+      destinationName: s.name,
+    }));
+}
+
+async function selectStation(station) {
+  selectedStation = station;
+  renderPresetGrid();
+  draw();
+
+  document.getElementById('inspector-station-id').textContent = station.id;
+  const inspectorBody = document.getElementById('inspector-body');
+  const dests = getDestinationOptions(station);
+
+  const uniqueDests = [];
+  const seenDestIds = new Set();
+  dests.forEach((d) => {
+    if (d.destinationStationId && !seenDestIds.has(d.destinationStationId)) {
+      seenDestIds.add(d.destinationStationId);
+      uniqueDests.push(d);
+    }
+  });
+
+  const lineTags = (station.lineNames || [])
+    .map(
+      (l) => `
+      <span class="line-tag">
+        <span class="line-tag-dot" style="background:${getLineColor(l)}"></span>
+        ${escapeHtml(l)}
+      </span>
+    `
+    )
+    .join('');
+
+  inspectorBody.innerHTML = `
+    <section class="nb-card">
+      <h3 class="station-name-title">${escapeHtml(station.name)}</h3>
+      <div class="tag-row">
+        ${station.isTransitHub ? '<span class="badge badge-amber">Transit Hub</span>' : ''}
+        ${lineTags}
+      </div>
+      <div class="coords-row mono">
+        <span>Lat: ${station.latitude.toFixed(4)}</span>
+        <span>Lng: ${station.longitude.toFixed(4)}</span>
+      </div>
+    </section>
+
+    <section class="one-tap-card">
+      <span class="one-tap-pill">1-Tap Report</span>
+      <h3 class="one-tap-title">Quick Station Report</h3>
+      <p class="one-tap-sub">Submit an instant report as ${escapeHtml(activeUser.name)} using this station's coordinates.</p>
+      <div class="one-tap-grid">
+        <button type="button" class="btn btn-white" id="btn-quick-crowd">Crowded</button>
+        <button type="button" class="btn btn-white" id="btn-quick-delay">Delayed</button>
+      </div>
+    </section>
+
+    <section class="nb-card">
+      <div class="card-header-row">
+        <h3 class="card-title">Live Status</h3>
+        <span class="badge badge-cream mono">Rolling TTL</span>
+      </div>
+      <div id="inspector-live-status" class="metric-stack">
+        <div class="empty-hint">Loading live status...</div>
+      </div>
+    </section>
+
+    <section class="nb-card">
+      <div class="card-header-row">
+        <h3 class="card-title">Submit Report</h3>
+      </div>
+
+      <div class="segmented-tabs report-tabs" role="tablist">
+        <button type="button" class="seg-tab ${selectedReportTab === 'CROWD' ? 'active' : ''}" id="tab-rep-crowd">Crowd</button>
+        <button type="button" class="seg-tab ${selectedReportTab === 'DELAY' ? 'active' : ''}" id="tab-rep-delay">Delay</button>
+        <button type="button" class="seg-tab ${selectedReportTab === 'FACILITY' ? 'active' : ''}" id="tab-rep-facility">Facility</button>
+        <button type="button" class="seg-tab ${selectedReportTab === 'DISRUPTION' ? 'active' : ''}" id="tab-rep-disruption">Disrupt</button>
+      </div>
+
+      <div id="pane-rep-crowd" class="${selectedReportTab === 'CROWD' ? '' : 'is-hidden'}">
+        <label class="field-label" for="form-crowd-sub">Crowd Level</label>
+        <select id="form-crowd-sub" class="nb-select">
+          <option value="LOW">LOW - Light</option>
+          <option value="NORMAL">NORMAL - Moderate</option>
+          <option value="HIGH">HIGH - Crowded</option>
+          <option value="VERY_HIGH">VERY_HIGH - Very Crowded</option>
+        </select>
+        <label class="field-label" for="form-crowd-note">Note (Optional)</label>
+        <input type="text" id="form-crowd-note" class="nb-input" maxlength="120" placeholder="Add brief context..." />
+        <button type="button" class="btn btn-cobalt btn-full" id="btn-submit-crowd">Submit Crowd Vote</button>
+      </div>
+
+      <div id="pane-rep-delay" class="${selectedReportTab === 'DELAY' ? '' : 'is-hidden'}">
+        <label class="field-label" for="form-delay-line">Transit Line</label>
+        <select id="form-delay-line" class="nb-select">
+          ${(station.lineNames || ['KRL']).map((l) => `<option value="${escapeHtml(l)}">${escapeHtml(l)}</option>`).join('')}
+        </select>
+        <label class="field-label" for="form-delay-dest">Destination (Terminus)</label>
+        <select id="form-delay-dest" class="nb-select">
+          ${uniqueDests.map((d) => `<option value="${escapeHtml(d.destinationStationId)}">${escapeHtml(d.destinationName)}</option>`).join('')}
+        </select>
+        <label class="field-label" for="form-delay-sub">Delay Severity</label>
+        <select id="form-delay-sub" class="nb-select">
+          <option value="MINOR">MINOR - Under 5 min</option>
+          <option value="MEDIUM">MEDIUM - 5 to 15 min</option>
+          <option value="MAJOR">MAJOR - Over 15 min</option>
+        </select>
+        <label class="field-label" for="form-delay-note">Note (Optional)</label>
+        <input type="text" id="form-delay-note" class="nb-input" maxlength="120" placeholder="Add brief context..." />
+        <button type="button" class="btn btn-cobalt btn-full" id="btn-submit-delay">Submit Delay Report</button>
+      </div>
+
+      <div id="pane-rep-facility" class="${selectedReportTab === 'FACILITY' ? '' : 'is-hidden'}">
+        <label class="field-label" for="form-facility-sub">Facility Type</label>
+        <select id="form-facility-sub" class="nb-select">
+          <option value="ESCALATOR">ESCALATOR</option>
+          <option value="LIFT">LIFT</option>
+          <option value="TAP_IN_OUT_GATE">TAP_IN_OUT_GATE</option>
+          <option value="TOILET">TOILET</option>
+        </select>
+        <label class="field-label" for="form-facility-note">Note (Optional)</label>
+        <input type="text" id="form-facility-note" class="nb-input" maxlength="120" placeholder="Add brief context..." />
+        <button type="button" class="btn btn-cobalt btn-full" id="btn-submit-facility">Submit Facility Report</button>
+      </div>
+
+      <div id="pane-rep-disruption" class="${selectedReportTab === 'DISRUPTION' ? '' : 'is-hidden'}">
+        <label class="field-label" for="form-disruption-sub">Disruption Category</label>
+        <select id="form-disruption-sub" class="nb-select">
+          <option value="TRACK_INCIDENT">TRACK_INCIDENT - Track Obstruction</option>
+          <option value="INFRASTRUCTURE_FAULT">INFRASTRUCTURE_FAULT - Signal / Power / Fleet</option>
+          <option value="FLOOD_WEATHER">FLOOD_WEATHER - Flooding / Weather</option>
+          <option value="FIRE_HAZARD">FIRE_HAZARD - Fire / Smoke</option>
+          <option value="PUBLIC_SECURITY">PUBLIC_SECURITY - Security / Crowd / Medical</option>
+          <option value="OTHERS">OTHERS - Unspecified Cause</option>
+        </select>
+
+        <div id="wrap-disruption-subtype" class="is-hidden">
+          <label class="field-label" for="form-disruption-subtype">Infrastructure Sub-Type</label>
+          <select id="form-disruption-subtype" class="nb-select">
+            <option value="SIGNAL_FAILURE">SIGNAL_FAILURE (BOTH, LINE_SCOPED)</option>
+            <option value="BROKEN_SWITCH">BROKEN_SWITCH (BOTH, LINE_SCOPED)</option>
+            <option value="TRACTION_POWER">TRACTION_POWER (BOTH, LINE_SCOPED)</option>
+            <option value="ROLLING_STOCK_BREAKDOWN">ROLLING_STOCK_BREAKDOWN (ONE_WAY)</option>
+            <option value="POWER_OUTAGE">POWER_OUTAGE (Station Page Only)</option>
+          </select>
+        </div>
+
+        <div id="wrap-disruption-dest" class="is-hidden">
+          <label class="field-label" for="form-disruption-dest">Breakdown Direction (Destination)</label>
+          <select id="form-disruption-dest" class="nb-select">
+            ${uniqueDests.map((d) => `<option value="${escapeHtml(d.destinationStationId)}">${escapeHtml(d.destinationName)}</option>`).join('')}
+          </select>
+        </div>
+
+        <label class="field-label" for="form-disruption-line">Affected Line (Optional)</label>
+        <select id="form-disruption-line" class="nb-select">
+          <option value="">All Lines / Unspecified</option>
+          ${(station.lineNames || []).map((l) => `<option value="${escapeHtml(l)}">${escapeHtml(l)}</option>`).join('')}
+        </select>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="form-disruption-closed" />
+          <span>Station Closed / Bypassed (3 votes)</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="form-disruption-line-blocked" />
+          <span>Trains Not Passing / Line Blocked (PUBLIC_SECURITY / OTHERS)</span>
+        </label>
+
+        <label class="field-label" for="form-disruption-note">Note (Optional)</label>
+        <input type="text" id="form-disruption-note" class="nb-input" maxlength="120" placeholder="Add brief context..." />
+        <button type="button" class="btn btn-coral btn-full" id="btn-submit-disruption">Submit Disruption Report</button>
+      </div>
+    </section>
+  `;
+
+  // Quick 1-Tap buttons
+  document.getElementById('btn-quick-crowd').addEventListener('click', () =>
+    submitReport(station, { category: 'CROWD', subCategory: 'HIGH' }, 'Quick Crowd (HIGH)')
+  );
+  document.getElementById('btn-quick-delay').addEventListener('click', () => {
+    if (!uniqueDests.length) {
+      showToast('No valid destination configured for this station.');
+      return;
+    }
+    submitReport(
+      station,
+      {
+        category: 'DELAY',
+        subCategory: 'MEDIUM',
+        lineName: station.lineNames?.[0] || 'KRL',
+        destinationStationId: uniqueDests[0].destinationStationId,
+      },
+      'Quick Delay (MEDIUM)'
+    );
+  });
+
+  // Report Tabs
+  const reportTabs = [
+    { id: 'tab-rep-crowd', pane: 'pane-rep-crowd', key: 'CROWD' },
+    { id: 'tab-rep-delay', pane: 'pane-rep-delay', key: 'DELAY' },
+    { id: 'tab-rep-facility', pane: 'pane-rep-facility', key: 'FACILITY' },
+    { id: 'tab-rep-disruption', pane: 'pane-rep-disruption', key: 'DISRUPTION' },
+  ];
+  reportTabs.forEach((t) => {
+    document.getElementById(t.id).addEventListener('click', () => {
+      selectedReportTab = t.key;
+      reportTabs.forEach((o) => {
+        document.getElementById(o.id).classList.toggle('active', o.key === t.key);
+        document.getElementById(o.pane).classList.toggle('is-hidden', o.key !== t.key);
+      });
+    });
+  });
+
+  // Conditional disruption fields
+  const disSub = document.getElementById('form-disruption-sub');
+  const disSubType = document.getElementById('form-disruption-subtype');
+  const disSubTypeWrap = document.getElementById('wrap-disruption-subtype');
+  const disDestWrap = document.getElementById('wrap-disruption-dest');
+  const syncDisruptionFields = () => {
+    const isInfra = disSub.value === 'INFRASTRUCTURE_FAULT';
+    const isBreakdown = isInfra && disSubType.value === 'ROLLING_STOCK_BREAKDOWN';
+    disSubTypeWrap.classList.toggle('is-hidden', !isInfra);
+    disDestWrap.classList.toggle('is-hidden', !isBreakdown);
+  };
+  disSub.addEventListener('change', syncDisruptionFields);
+  disSubType.addEventListener('change', syncDisruptionFields);
+  syncDisruptionFields();
+
+  // Full form submit handlers
+  document.getElementById('btn-submit-crowd').addEventListener('click', () => {
+    const noteEl = document.getElementById('form-crowd-note');
+    submitReport(
+      station,
+      {
+        category: 'CROWD',
+        subCategory: document.getElementById('form-crowd-sub').value,
+        note: noteEl.value.trim() || undefined,
+      },
+      'Crowd'
+    ).then(() => {
+      noteEl.value = '';
+    });
+  });
+
+  document.getElementById('btn-submit-delay').addEventListener('click', () => {
+    const noteEl = document.getElementById('form-delay-note');
+    submitReport(
+      station,
+      {
+        category: 'DELAY',
+        subCategory: document.getElementById('form-delay-sub').value,
+        lineName: document.getElementById('form-delay-line').value,
+        destinationStationId: document.getElementById('form-delay-dest').value,
+        note: noteEl.value.trim() || undefined,
+      },
+      'Delay'
+    ).then(() => {
+      noteEl.value = '';
+    });
+  });
+
+  document.getElementById('btn-submit-facility').addEventListener('click', () => {
+    const noteEl = document.getElementById('form-facility-note');
+    submitReport(
+      station,
+      {
+        category: 'FACILITY',
+        subCategory: document.getElementById('form-facility-sub').value,
+        note: noteEl.value.trim() || undefined,
+      },
+      'Facility'
+    ).then(() => {
+      noteEl.value = '';
+    });
+  });
+
+  document.getElementById('btn-submit-disruption').addEventListener('click', () => {
+    const subCategory = disSub.value;
+    const subType = subCategory === 'INFRASTRUCTURE_FAULT' ? disSubType.value : undefined;
+    const destinationStationId =
+      subCategory === 'INFRASTRUCTURE_FAULT' && subType === 'ROLLING_STOCK_BREAKDOWN'
+        ? document.getElementById('form-disruption-dest').value
+        : undefined;
+    const lineName = document.getElementById('form-disruption-line').value || undefined;
+    const isStationClosed = document.getElementById('form-disruption-closed').checked;
+    const isLineBlocked = document.getElementById('form-disruption-line-blocked').checked;
+    const noteEl = document.getElementById('form-disruption-note');
+
+    const payload = {
+      category: 'DISRUPTION',
+      subCategory,
+      isStationClosed,
+      note: noteEl.value.trim() || undefined,
+    };
+    if (subType) payload.subType = subType;
+    if (destinationStationId) payload.destinationStationId = destinationStationId;
+    if (lineName) payload.lineName = lineName;
+    if (isLineBlocked) payload.isLineBlocked = true;
+
+    submitReport(station, payload, subType ? `${subCategory}:${subType}` : subCategory).then(() => {
+      noteEl.value = '';
+    });
+  });
+
+  await fetchStationLiveStatus(station.id);
+}
+
+async function submitReport(station, fields, label) {
+  if (!activeToken) {
+    showToast('Authentication token is not loaded yet.');
+    return;
+  }
+  try {
+    const res = await fetch('/report', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: JSON.stringify({
+        stationId: station.id,
+        userLatitude: station.latitude,
+        userLongitude: station.longitude,
+        ...fields,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'Failed to submit report');
+
+    if (data.status === 'ALREADY_REPORTED') {
+      showToast(data.message || `Already reported as ${activeUser.name}.`);
+    } else if (data.action === 'CROWD_VOTE_UPDATED') {
+      showToast(`Crowd vote updated as ${activeUser.name}.`);
+    } else {
+      activeUser.points = (activeUser.points || 0) + 10;
+      if (customUser) customUser.points = activeUser.points;
+      updatePointsBadge();
+      showToast(`${label} submitted (+10 pts, ${activeUser.name}).`);
+    }
+    await refreshAll();
+  } catch (err) {
+    showToast(`Error: ${err.message}`);
+  }
+}
+
+async function resolveTarget(stationId, category, targetKey) {
+  const station = stations.find((s) => s.id === stationId) || selectedStation;
+  if (!station) {
+    showToast('Station coordinates are not loaded.');
+    return;
+  }
+  try {
+    const res = await fetch(`/stations/${encodeURIComponent(stationId)}/resolve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: JSON.stringify({
+        category,
+        targetKey,
+        userLatitude: station.latitude,
+        userLongitude: station.longitude,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'Failed to submit resolution');
+
+    if (data.status === 'ALREADY_RESOLVED') {
+      showToast(data.message || 'You already voted this issue resolved.');
+    } else if (data.cleared) {
+      showToast(`Issue cleared (3/3 consensus) by ${activeUser.name}.`);
+    } else {
+      showToast(`Resolution vote recorded (${activeUser.name}).`);
+    }
+    await refreshAll();
+  } catch (err) {
+    showToast(`Resolution error: ${err.message}`);
+  }
+}
+
+async function fetchStationLiveStatus(stationId) {
+  const container = document.getElementById('inspector-live-status');
+  if (!container) return;
+
+  try {
+    const res = await fetch(`/stations/${encodeURIComponent(stationId)}`);
+    if (!res.ok) throw new Error('Failed to load station status');
+    const data = await res.json();
+
+    const crowd = data.crowd || {};
+    const delays = data.delays || {};
+    const facilities = data.facilities || {};
+    const disruptions = data.disruptions || {};
+
+    const totalVotes = Number(crowd.totalVotes) || 0;
+    const b = crowd.breakdown || {};
+    const low = Number(b.low) || 0;
+    const med = Number(b.medium) || 0;
+    const high = Number(b.high) || 0;
+    const vhigh = Number(b.very_high) || 0;
+    const pct = (n) => (totalVotes ? Math.round((n / totalVotes) * 100) : 0);
+
+    const delayEntries = Object.entries(delays);
+    const defaultFacilities = ['ESCALATOR', 'LIFT', 'TAP_IN_OUT_GATE', 'TOILET'];
+    const disruptionEntries = Object.entries(disruptions);
+
+    container.innerHTML = `
+      <div class="metric-card">
+        <div class="metric-header">
+          <span>Crowd: ${escapeHtml(crowd.currentCrowdLevel || 'NORMAL')}</span>
+          <span class="mono">${totalVotes} votes</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-low" style="width:${totalVotes ? pct(low) : 25}%"></div>
+          <div class="bar-med" style="width:${totalVotes ? pct(med) : 25}%"></div>
+          <div class="bar-high" style="width:${totalVotes ? pct(high) : 25}%"></div>
+          <div class="bar-vhigh" style="width:${totalVotes ? pct(vhigh) : 25}%"></div>
+        </div>
+        <div class="bar-legend mono">
+          <span>Low ${low}</span>
+          <span>Med ${med}</span>
+          <span>High ${high}</span>
+          <span>V.High ${vhigh}</span>
+        </div>
+        <div class="meta-chips">
+          <span class="meta-chip">15m rolling</span>
+          <span class="meta-chip">${crowd.updatedAt ? escapeHtml(new Date(crowd.updatedAt).toLocaleTimeString()) : 'No votes yet'}</span>
+          ${crowd.isCrowdOverflow ? '<span class="meta-chip meta-chip-closed">OVERFLOW</span>' : ''}
+        </div>
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-header">
+          <span>Train Delays</span>
+          <span class="mono">${delayEntries.length}</span>
+        </div>
+        ${
+          delayEntries.length === 0
+            ? '<div class="empty-hint">No active delays reported.</div>'
+            : delayEntries
+                .map(([key, d]) => {
+                  const mi = Number(d.minorCount) || 0;
+                  const md = Number(d.mediumCount) || 0;
+                  const ma = Number(d.majorCount) || 0;
+                  const sum = mi + md + ma;
+                  const dp = (n) => (sum ? Math.round((n / sum) * 100) : 0);
+                  return `
+                    <div class="sub-item">
+                      <div class="sub-item-row">
+                        <b>To: ${escapeHtml(d.destinationName || 'Terminus')}</b>
+                        <span class="badge badge-cream mono">${escapeHtml(d.lineName || d.lineId || '')}</span>
+                      </div>
+                      <div class="bar-track" style="margin-top:6px;">
+                        <div class="bar-delay-minor" style="width:${dp(mi)}%"></div>
+                        <div class="bar-delay-medium" style="width:${dp(md)}%"></div>
+                        <div class="bar-delay-major" style="width:${dp(ma)}%"></div>
+                      </div>
+                      <div class="bar-legend mono">
+                        <span>&lt;5m ${mi}</span>
+                        <span>5-15m ${md}</span>
+                        <span>&gt;15m ${ma}</span>
+                      </div>
+                      ${d.topNotes?.[0] ? `<div class="note-quote">"${escapeHtml(d.topNotes[0])}"</div>` : ''}
+                      <div class="sub-item-row" style="margin-top:8px;">
+                        <span class="mono" style="font-size:10px;">${d.resolvedCount || 0}/3 resolved</span>
+                        <button type="button" class="btn btn-white btn-sm" data-resolve-cat="DELAY" data-resolve-key="${escapeHtml(key)}">Mark Resolved</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')
+        }
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-header">
+          <span>Station Facilities</span>
+          <span class="mono">7d TTL</span>
+        </div>
+        ${defaultFacilities
+          .map((fKey) => {
+            const f = facilities[fKey] || { status: 'OPERATIONAL', reportCount: 0, resolvedCount: 0 };
+            const isBroken = f.status === 'BROKEN';
+            return `
+              <div class="facility-row">
+                <div class="facility-meta">
+                  <strong>${escapeHtml(fKey.replace(/_/g, ' '))}</strong>
+                  <span class="mono" style="font-size:10px;color:#52525B;">${f.reportCount || 0} reports / ${f.resolvedCount || 0}/3 resolved${f.expiresAt ? ' / exp ' + escapeHtml(new Date(f.expiresAt).toLocaleDateString()) : ''}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="badge ${isBroken ? 'badge-coral' : 'badge-emerald'}">${escapeHtml(f.status)}</span>
+                  <button type="button" class="btn btn-white btn-sm" data-resolve-cat="FACILITY" data-resolve-key="${escapeHtml(fKey)}">Resolve</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div class="metric-card">
+        <div class="metric-header">
+          <span>Disruptions</span>
+          <span class="mono">${disruptionEntries.length}</span>
+        </div>
+        ${
+          disruptionEntries.length === 0
+            ? '<div class="empty-hint">No active disruptions.</div>'
+            : disruptionEntries
+                .map(([key, d]) => {
+                  const title = d.subType ? `${d.subCategory}:${d.subType}` : d.subCategory;
+                  const closed = Boolean(d.isStationClosed ?? d.isSkippedOrClosed);
+                  return `
+                    <div class="sub-item sub-item-alert">
+                      <div class="sub-item-row">
+                        <b>${escapeHtml(title)}</b>
+                        <span class="badge ${d.status === 'ACTIVE' ? 'badge-coral' : 'badge-amber'} mono">${escapeHtml(d.status)} (${d.reportCount || 0}/3)</span>
+                      </div>
+                      <div class="meta-chips">
+                        ${d.directionScope ? `<span class="meta-chip">dir: ${escapeHtml(d.directionScope)}</span>` : ''}
+                        ${d.mergeScope ? `<span class="meta-chip">scope: ${escapeHtml(d.mergeScope)}</span>` : ''}
+                        ${d.isLineBlocked ? '<span class="meta-chip meta-chip-warn">LINE BLOCKED</span>' : '<span class="meta-chip meta-chip-ok">STATION ONLY</span>'}
+                        ${closed ? '<span class="meta-chip meta-chip-closed">CLOSED</span>' : ''}
+                      </div>
+                      ${d.affectedLineIds?.length ? `<div class="note-quote">Lines: ${escapeHtml(d.affectedLineIds.join(', '))}</div>` : ''}
+                      ${d.topNotes?.[0] ? `<div class="note-quote">"${escapeHtml(d.topNotes[0])}"</div>` : ''}
+                      <div class="sub-item-row" style="margin-top:8px;">
+                        <span class="mono" style="font-size:10px;">${d.resolvedCount || 0}/3 resolved</span>
+                        <button type="button" class="btn btn-white btn-sm" data-resolve-cat="DISRUPTION" data-resolve-key="${escapeHtml(key)}">Mark Resolved</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')
+        }
+      </div>
+    `;
+
+    container.querySelectorAll('[data-resolve-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        resolveTarget(stationId, btn.dataset.resolveCat, btn.dataset.resolveKey);
+      });
+    });
+  } catch (err) {
+    container.innerHTML = `<div class="form-error">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+// --- Global Feed ---
+async function fetchGlobalFeed() {
+  try {
+    const res = await fetch('/report/feed/global');
+    if (!res.ok) throw new Error('Global feed fetch failed');
+    globalFeed = await res.json();
+    renderGlobalFeed();
+  } catch (err) {
+    console.error('Global feed error:', err);
+  }
+}
+
+function renderGlobalFeed() {
+  const list = document.getElementById('feed-card-list');
+  const badge = document.getElementById('feed-count-badge');
+  const statAlerts = document.getElementById('stat-alerts');
+  const statusDot = document.getElementById('system-status-dot');
+  const statusText = document.getElementById('system-status-text');
+
+  badge.textContent = String(globalFeed.length);
+  statAlerts.textContent = String(globalFeed.length);
+
+  if (globalFeed.length > 0) {
+    statusDot.classList.add('emergency');
+    statusText.textContent = `${globalFeed.length} ALERTS ACTIVE`;
+  } else {
+    statusDot.classList.remove('emergency');
+    statusText.textContent = 'NETWORK NORMAL';
+  }
+
+  if (!globalFeed.length) {
+    list.innerHTML = `
+      <div class="nb-card empty-state-card">
+        <div class="empty-title">All Stations Normal</div>
+        <p class="empty-copy">No active disruptions or line closures. Select a station to simulate an incident.</p>
+      </div>
+    `;
+    startAnimationLoopIfNeeded();
+    draw();
+    return;
+  }
+
+  list.innerHTML = globalFeed
+    .map((f) => {
+      const isDelay = f.type === 'MASSIVE_DELAY_EVENT';
+      const typeLabel =
+        f.type === 'CORRIDOR_EVENT'
+          ? 'CORRIDOR'
+          : f.type === 'MULTI_LINE_EVENT'
+            ? 'MULTI-LINE'
+            : f.type === 'MASSIVE_DELAY_EVENT'
+              ? 'MAJOR DELAY'
+              : 'STATION';
+      const upvotes = f.votes?.upvotes ?? f.totalReports ?? f.reportCount ?? 0;
+      const downvotes = f.votes?.downvotes ?? 0;
+      const netScore = f.votes?.netScore ?? upvotes - downvotes;
+      const closed = Boolean(f.isStationClosed ?? f.isSkippedOrClosed);
+      const linesLabel = (f.affectedLines || []).join(', ') || 'All Lines';
+
+      return `
+        <article class="alert-card ${isDelay ? 'alert-delay' : 'alert-disruption'}" data-card-id="${escapeHtml(f.id)}">
+          <div class="alert-header">
+            <div class="alert-badges">
+              <span class="badge ${isDelay ? 'badge-amber' : 'badge-coral'}">${typeLabel}</span>
+              <span class="badge badge-white">${escapeHtml(f.primarySubCategory || f.subCategory)}</span>
+              ${f.operator ? `<span class="badge badge-cream mono">${escapeHtml(f.operator)}</span>` : ''}
+              ${closed ? '<span class="badge badge-coral">CLOSED</span>' : ''}
+            </div>
+            <span class="vote-pill" title="Net score: ${netScore}">
+              <span class="vote-group vote-up">${ICONS.arrowUp} ${upvotes}</span>
+              <span class="vote-group vote-down">${ICONS.arrowDown} ${downvotes}</span>
+            </span>
+          </div>
+
+          <h3 class="alert-title">${escapeHtml(f.title || f.headline)}</h3>
+
+          <div class="meta-chips">
+            ${f.directionScope ? `<span class="meta-chip">${escapeHtml(f.directionScope)}</span>` : ''}
+            ${f.mergeScope ? `<span class="meta-chip">${escapeHtml(f.mergeScope)}</span>` : ''}
+            ${f.isLineBlocked ? '<span class="meta-chip meta-chip-warn">LINE BLOCKED</span>' : ''}
+          </div>
+
+          ${
+            f.epicenterStationNames?.length
+              ? `<div class="note-quote"><strong>Epicenter:</strong> ${escapeHtml(f.epicenterStationNames.join(', '))}</div>`
+              : ''
+          }
+          ${f.downstreamImpact ? `<div class="alert-impact impact-downstream">${ICONS.bolt}<span>${escapeHtml(f.downstreamImpact)}</span></div>` : ''}
+          ${f.crowdImpact ? `<div class="alert-impact impact-crowd">${ICONS.users}<span>${escapeHtml(f.crowdImpact)}</span></div>` : ''}
+          ${f.topNotes?.[0] ? `<div class="note-quote">"${escapeHtml(f.topNotes[0])}"</div>` : ''}
+
+          <div class="alert-footer">
+            <span>${escapeHtml(linesLabel)}</span>
+            <span class="mono">${escapeHtml(new Date(f.updatedAt).toLocaleTimeString())}</span>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  list.querySelectorAll('.alert-card').forEach((cardEl) => {
+    cardEl.addEventListener('click', () => {
+      const card = globalFeed.find((item) => item.id === cardEl.dataset.cardId);
+      if (!card) return;
+      const ids = card.affectedStationIds?.length ? card.affectedStationIds : [card.stationId];
+      const matched = stations.filter((s) => ids.includes(s.id));
+      if (matched.length) {
+        selectStation(matched[0]);
+        focusStationsOnMap(matched);
+      }
+    });
+  });
+
+  startAnimationLoopIfNeeded();
+  draw();
+}
+
+// --- Navigation & Right Tabs ---
+function switchRightPane(tab) {
+  const isInspector = tab === 'inspector';
+  document.getElementById('btn-right-inspector').classList.toggle('active', isInspector);
+  document.getElementById('btn-right-feed').classList.toggle('active', !isInspector);
+  document.getElementById('pane-inspector').classList.toggle('is-hidden', !isInspector);
+  document.getElementById('pane-feed').classList.toggle('is-hidden', isInspector);
+}
+
+document.getElementById('btn-right-inspector').addEventListener('click', () => switchRightPane('inspector'));
+document.getElementById('btn-right-feed').addEventListener('click', () => switchRightPane('feed'));
+
+document.querySelectorAll('.bottom-nav .nav-item').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.bottom-nav .nav-item').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const target = btn.dataset.nav;
+    if (target === 'map') {
+      document.getElementById('map-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else if (target === 'inspector') {
+      switchRightPane('inspector');
+      document.getElementById('panel-right').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (target === 'feed') {
+      switchRightPane('feed');
+      document.getElementById('panel-right').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (target === 'presets') {
+      document.getElementById('panel-left').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
+});
+
+// --- Reset & Refresh ---
+document.getElementById('btn-refresh-feed').addEventListener('click', refreshAll);
+document.getElementById('btn-reset-all').addEventListener('click', async () => {
+  if (!confirm('Delete all simulation reports and reset all station live statuses?')) return;
+  try {
+    const res = await fetch('/simulator/reset', { method: 'POST' });
+    const data = await res.json();
+    showToast(data.message || 'Simulation data reset.');
+    await refreshAll();
+  } catch (err) {
+    showToast(`Reset error: ${err.message}`);
+  }
+});
+
+// --- Auth & Operator Switcher ---
+function updatePointsBadge() {
+  document.getElementById('header-points').textContent = String(activeUser.points || 0);
+}
+
+function updateUserUI() {
+  document.getElementById('user-display-name').textContent = activeUser.name;
+  updatePointsBadge();
+  const isAlpha = activeUser.name.includes('Alpha');
+  const isBeta = activeUser.name.includes('Beta');
+  const isGamma = activeUser.name.includes('Gamma');
+
+  document.getElementById('btn-user-alpha').classList.toggle('active', isAlpha);
+  document.getElementById('btn-user-beta').classList.toggle('active', isBeta);
+  document.getElementById('btn-user-gamma').classList.toggle('active', isGamma);
+  document.getElementById('btn-open-auth-modal').classList.toggle('active', !isAlpha && !isBeta && !isGamma);
+
+  if (selectedStation) {
+    selectStation(selectedStation);
+  }
+}
+
+function setActiveUserIndex(index) {
+  if (!testTokens[index]) return;
+  activeToken = testTokens[index].token;
+  activeUser = {
+    name: testTokens[index].name,
+    username: `operator_${index + 1}`,
+    email: `test_${index + 1}@komutin.com`,
+    points: activeUser.points || 0,
+  };
+  customUser = null;
+  updateUserUI();
+}
+
+document.getElementById('btn-user-alpha').addEventListener('click', () => setActiveUserIndex(0));
+document.getElementById('btn-user-beta').addEventListener('click', () => setActiveUserIndex(1));
+document.getElementById('btn-user-gamma').addEventListener('click', () => setActiveUserIndex(2));
+
+const authModal = document.getElementById('auth-modal');
+document.getElementById('btn-open-auth-modal').addEventListener('click', () => {
+  authModal.classList.add('open');
+  authModal.setAttribute('aria-hidden', 'false');
+  switchAuthTab(customUser ? 'profile' : 'login');
+});
+document.getElementById('btn-close-auth-modal').addEventListener('click', () => {
+  authModal.classList.remove('open');
+  authModal.setAttribute('aria-hidden', 'true');
+});
+
+function switchAuthTab(tab) {
+  document.getElementById('tab-auth-login').classList.toggle('active', tab === 'login');
+  document.getElementById('tab-auth-signup').classList.toggle('active', tab === 'signup');
+  document.getElementById('tab-auth-profile').classList.toggle('active', tab === 'profile');
+
+  document.getElementById('form-login-pane').classList.toggle('is-hidden', tab !== 'login');
+  document.getElementById('form-signup-pane').classList.toggle('is-hidden', tab !== 'signup');
+  document.getElementById('form-profile-pane').classList.toggle('is-hidden', tab !== 'profile');
+
+  if (tab === 'profile' && customUser) {
+    document.getElementById('profile-name').textContent = customUser.name;
+    document.getElementById('profile-username').textContent = customUser.username;
+    document.getElementById('profile-email').textContent = customUser.email;
+    document.getElementById('profile-role').textContent = customUser.role || 'COMMUTER';
+    document.getElementById('profile-points').textContent = String(customUser.points || 0);
+  }
+}
+
+document.getElementById('tab-auth-login').addEventListener('click', () => switchAuthTab('login'));
+document.getElementById('tab-auth-signup').addEventListener('click', () => switchAuthTab('signup'));
+document.getElementById('tab-auth-profile').addEventListener('click', () => switchAuthTab('profile'));
+
+document.getElementById('btn-submit-login').addEventListener('click', async () => {
+  const identifier = document.getElementById('login-identifier').value.trim();
+  const password = document.getElementById('login-password').value;
+  const errBox = document.getElementById('login-error');
+  errBox.classList.add('is-hidden');
+
+  if (!identifier || !password) {
+    errBox.textContent = 'Please enter email/username and password.';
+    errBox.classList.remove('is-hidden');
+    return;
+  }
+
+  try {
+    const res = await fetch('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'Sign in failed');
+
+    customUser = data.user;
+    activeToken = data.tokens.accessToken;
+    activeUser = {
+      name: data.user.name,
+      username: data.user.username,
+      email: data.user.email,
+      points: data.user.points || 0,
+    };
+    authModal.classList.remove('open');
+    authModal.setAttribute('aria-hidden', 'true');
+    updateUserUI();
+    showToast(`Signed in as ${customUser.name}`);
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.classList.remove('is-hidden');
+  }
+});
+
+document.getElementById('btn-submit-signup').addEventListener('click', async () => {
+  const name = document.getElementById('signup-name').value.trim();
+  const username = document.getElementById('signup-username').value.trim();
+  const email = document.getElementById('signup-email').value.trim();
+  const password = document.getElementById('signup-password').value;
+  const errBox = document.getElementById('signup-error');
+  errBox.classList.add('is-hidden');
+
+  if (!name || !username || !email || !password) {
+    errBox.textContent = 'All fields are required.';
+    errBox.classList.remove('is-hidden');
+    return;
+  }
+
+  try {
+    const res = await fetch('/auth/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, username, email, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'Sign up failed');
+
+    customUser = data.user;
+    activeToken = data.tokens.accessToken;
+    activeUser = {
+      name: data.user.name,
+      username: data.user.username,
+      email: data.user.email,
+      points: data.user.points || 0,
+    };
+    authModal.classList.remove('open');
+    authModal.setAttribute('aria-hidden', 'true');
+    updateUserUI();
+    showToast(`Account created. Signed in as ${customUser.name}`);
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.classList.remove('is-hidden');
+  }
+});
+
+document.getElementById('btn-auth-logout').addEventListener('click', () => {
+  customUser = null;
+  setActiveUserIndex(0);
+  authModal.classList.remove('open');
+  authModal.setAttribute('aria-hidden', 'true');
+  showToast('Signed out. Switched to Operator Alpha.');
+});
+
+// --- Bootstrap ---
+async function refreshAll() {
+  await fetchGlobalFeed();
+  if (selectedStation) {
+    await fetchStationLiveStatus(selectedStation.id);
+  }
+  draw();
+}
+
+async function init() {
+  document.getElementById('api-base-url').textContent = window.location.origin;
+  resizeCanvas();
+
+  try {
+    const [tokensRes, tracksRes, stationsRes] = await Promise.all([
+      fetch('/simulator/tokens'),
+      fetch('/simulator/tracks'),
+      fetch('/stations'),
+    ]);
+
+    if (tokensRes.ok) {
+      const tData = await tokensRes.json();
+      testTokens = tData.tokens || [];
+      if (testTokens.length) setActiveUserIndex(0);
+    }
+
+    if (tracksRes.ok) {
+      tracks = await tracksRes.json();
+    }
+
+    if (stationsRes.ok) {
+      stations = await stationsRes.json();
+      document.getElementById('stat-stations').textContent = String(stations.length);
+      renderPresetGrid();
+    }
+
+    await fetchGlobalFeed();
+    resetViewToCenter();
+    setInterval(fetchGlobalFeed, 3500);
+    showToast(`Sandbox ready: ${stations.length} stations loaded.`);
+  } catch (err) {
+    document.getElementById('server-status-badge').textContent = 'API Error';
+    showToast(`Warning: ${err.message}`);
+  }
+}
+
+init();

@@ -22,38 +22,49 @@ export class SimulatorController {
 
   constructor(private readonly simulatorService: SimulatorService) {}
 
+  private servePublicAsset(
+    res: Response,
+    fileName: string,
+    contentType: 'html' | 'css' | 'application/javascript',
+  ) {
+    const candidates = [
+      path.resolve(process.cwd(), 'public', fileName),
+      path.resolve(process.cwd(), 'backend', 'public', fileName),
+      path.resolve(__dirname, '..', '..', 'public', fileName),
+    ];
+
+    const foundPath = candidates.find((c) => fs.existsSync(c));
+    if (!foundPath) {
+      return res
+        .status(HttpStatus.NOT_FOUND)
+        .type('text/plain')
+        .send(`${fileName} not found. Please ensure backend/public/${fileName} exists.`);
+    }
+
+    const content = fs.readFileSync(foundPath, 'utf8');
+    return res.type(contentType).send(content);
+  }
+
   /**
    * GET /simulator
-   * Serves the single self-contained interactive transit graph simulator
+   * Serves the soft-neobrutalist transit graph simulator UI (index.html)
    */
   @Get()
   @HttpCode(HttpStatus.OK)
   serveSimulatorHtml(@Res() res: Response) {
-    const candidates = [
-      path.resolve(process.cwd(), 'public', 'simulator.html'),
-      path.resolve(process.cwd(), 'backend', 'public', 'simulator.html'),
-      path.resolve(__dirname, '..', '..', 'public', 'simulator.html'),
-    ];
+    return this.servePublicAsset(res, 'index.html', 'html');
+  }
 
-    let foundPath: string | null = null;
-    for (const c of candidates) {
-      if (fs.existsSync(c)) {
-        foundPath = c;
-        break;
-      }
-    }
+  @Get('styles.css')
+  @HttpCode(HttpStatus.OK)
+  serveSimulatorStyles(@Res() res: Response) {
+    return this.servePublicAsset(res, 'styles.css', 'css');
+  }
 
-    if (!foundPath) {
-      return res
-        .status(HttpStatus.NOT_FOUND)
-        .type('html')
-        .send(
-          '<h3>simulator.html not found. Please ensure backend/public/simulator.html exists.</h3>',
-        );
-    }
-
-    const htmlContent = fs.readFileSync(foundPath, 'utf8');
-    res.type('html').send(htmlContent);
+  @Get('script.js')
+  @HttpCode(HttpStatus.OK)
+  serveSimulatorScript(@Res() res: Response) {
+    return this.servePublicAsset(res, 'script.js', 'application/javascript');
   }
 
   /**

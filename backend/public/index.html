@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Komutin Simulator — Transit Graph</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/simulator/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand-greeting">
+        <div class="logo-mark" aria-hidden="true">K</div>
+        <div>
+          <h1 class="greeting-title">Hello, <span id="user-display-name">Operator Alpha</span></h1>
+          <p class="greeting-sub">Monitor live disruptions and test event merging across Jabodetabek</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="points-pill" title="Active account contribution points">
+          <svg class="star-svg" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path fill="currentColor" stroke="#18181B" stroke-width="1.6" stroke-linejoin="round" d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5z"/>
+          </svg>
+          <span id="header-points">0</span>
+          <span class="points-label">pts</span>
+        </div>
+
+        <div class="user-switcher" role="group" aria-label="Select simulation operator">
+          <button type="button" class="pill-btn active" id="btn-user-alpha">Alpha</button>
+          <button type="button" class="pill-btn" id="btn-user-beta">Beta</button>
+          <button type="button" class="pill-btn" id="btn-user-gamma">Gamma</button>
+          <button type="button" class="pill-btn pill-btn-accent" id="btn-open-auth-modal">Account</button>
+        </div>
+
+        <div class="status-pill" id="system-status-pill">
+          <span class="status-dot" id="system-status-dot"></span>
+          <span id="system-status-text">NETWORK NORMAL</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Workspace -->
+    <main class="workspace" id="workspace">
+      <!-- Left Rail: Status Card + Popular Stations + Search -->
+      <aside class="panel panel-left" id="panel-left">
+        <section class="nb-card status-card">
+          <div class="card-header-row">
+            <h2 class="card-title">Simulator Status</h2>
+            <span class="badge badge-blue" id="server-status-badge">API Active</span>
+          </div>
+
+          <div class="kv-list">
+            <div class="kv-row">
+              <span class="kv-key">Server API</span>
+              <span class="kv-val mono" id="api-base-url">/</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-key">Total Stations</span>
+              <span class="kv-val mono" id="stat-stations">0</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-key">Active Alerts</span>
+              <span class="badge badge-coral mono" id="stat-alerts">0</span>
+            </div>
+          </div>
+
+          <div class="status-actions">
+            <button type="button" class="btn btn-cobalt btn-full" id="btn-refresh-feed">Reload Live Feed</button>
+            <button type="button" class="btn btn-danger-outline btn-full" id="btn-reset-all">Reset Simulation Data</button>
+          </div>
+        </section>
+
+        <section class="nb-card">
+          <div class="card-header-row">
+            <h2 class="card-title">Popular Stations</h2>
+            <span class="badge badge-cream mono">Presets</span>
+          </div>
+          <div class="preset-grid" id="station-preset-grid">
+            <div class="empty-hint">Loading stations from API...</div>
+          </div>
+        </section>
+
+        <section class="nb-card search-card">
+          <label class="field-label" for="station-search-input">Search Stations</label>
+          <input
+            type="text"
+            id="station-search-input"
+            class="nb-input"
+            placeholder="Manggarai, Bekasi Timur, Sudirman..."
+            autocomplete="off"
+          />
+          <div class="search-results" id="search-results"></div>
+        </section>
+      </aside>
+
+      <!-- Center: Interactive Transit Map Canvas -->
+      <section class="map-card" id="map-card" aria-label="Interactive transit network map">
+        <div class="map-legend" id="map-legend">
+          <span class="legend-chip"><span class="legend-dot dot-bogor"></span>Bogor</span>
+          <span class="legend-chip"><span class="legend-dot dot-cikarang"></span>Cikarang</span>
+          <span class="legend-chip"><span class="legend-dot dot-rangkas"></span>Rangkasbitung</span>
+          <span class="legend-chip"><span class="legend-dot dot-tangerang"></span>Tangerang</span>
+          <span class="legend-chip"><span class="legend-dot dot-priok"></span>Tanjung Priok</span>
+          <span class="legend-chip"><span class="legend-dot dot-mrt"></span>MRT</span>
+          <span class="legend-chip"><span class="legend-dot dot-bekasi"></span>LRT Bekasi</span>
+          <span class="legend-chip"><span class="legend-dot dot-cibubur"></span>LRT Cibubur</span>
+          <span class="legend-chip"><span class="legend-dot dot-southern"></span>LRT Jakarta</span>
+          <span class="legend-chip"><span class="legend-dot dot-airport"></span>Airport Rail</span>
+        </div>
+
+        <div class="canvas-container" id="canvas-container">
+          <canvas id="transit-canvas"></canvas>
+        </div>
+
+        <div class="map-controls">
+          <button type="button" class="icon-btn" id="btn-zoom-in" title="Zoom in" aria-label="Zoom in">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-zoom-out" title="Zoom out" aria-label="Zoom out">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+              <path d="M5 12h14"/>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-zoom-reset" title="Center on Jakarta" aria-label="Center map">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="5"/>
+              <path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <!-- Right Rail: Station Inspector + Global Feed -->
+      <aside class="panel panel-right" id="panel-right">
+        <div class="segmented-tabs right-tabs" role="tablist">
+          <button type="button" class="seg-tab active" id="btn-right-inspector" role="tab">Station Inspector</button>
+          <button type="button" class="seg-tab" id="btn-right-feed" role="tab">
+            Global Feed
+            <span class="badge badge-coral mono" id="feed-count-badge">0</span>
+          </button>
+        </div>
+
+        <!-- Inspector Pane -->
+        <div class="right-pane" id="pane-inspector">
+          <div class="nb-card inspector-header-card">
+            <span class="kv-key">Selected Station ID</span>
+            <span class="mono station-id-chip" id="inspector-station-id">None selected</span>
+          </div>
+
+          <div id="inspector-body">
+            <div class="nb-card empty-state-card">
+              <div class="empty-title">Select a Station</div>
+              <p class="empty-copy">Click a station node on the map or choose a preset card on the left to inspect live status and submit reports.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Global Feed Pane -->
+        <div class="right-pane is-hidden" id="pane-feed">
+          <div id="feed-card-list" class="feed-list">
+            <div class="nb-card empty-state-card">
+              <div class="empty-title">All Stations Normal</div>
+              <p class="empty-copy">No active disruptions or line closures. Select a station to simulate an incident.</p>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Floating Pill Bottom Navigation Bar -->
+  <nav class="bottom-nav" aria-label="Simulator navigation">
+    <button type="button" class="nav-item active" data-nav="map">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3z"/>
+        <path d="M9 3v15M15 6v15"/>
+      </svg>
+      <span class="nav-label">Map</span>
+    </button>
+    <button type="button" class="nav-item" data-nav="inspector">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="4" width="16" height="16" rx="3"/>
+        <path d="M8 9h8M8 13h5M8 17h3"/>
+      </svg>
+      <span class="nav-label">Inspector</span>
+    </button>
+    <button type="button" class="nav-item" data-nav="feed">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3l9 16H3L12 3z"/>
+        <path d="M12 10v4M12 17h.01"/>
+      </svg>
+      <span class="nav-label">Global Feed</span>
+    </button>
+    <button type="button" class="nav-item" data-nav="presets">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="4" width="6" height="6" rx="1"/>
+        <rect x="14" y="4" width="6" height="6" rx="1"/>
+        <rect x="4" y="14" width="6" height="6" rx="1"/>
+        <rect x="14" y="14" width="6" height="6" rx="1"/>
+      </svg>
+      <span class="nav-label">Stations</span>
+    </button>
+  </nav>
+
+  <!-- Auth Modal -->
+  <div class="modal-backdrop" id="auth-modal" aria-hidden="true">
+    <div class="nb-card modal-card" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+      <div class="card-header-row">
+        <h2 class="card-title" id="auth-modal-title">Komutin Account</h2>
+        <button type="button" class="icon-btn icon-btn-sm" id="btn-close-auth-modal" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="segmented-tabs">
+        <button type="button" class="seg-tab active" id="tab-auth-login">Sign In</button>
+        <button type="button" class="seg-tab" id="tab-auth-signup">Sign Up</button>
+        <button type="button" class="seg-tab" id="tab-auth-profile">Profile</button>
+      </div>
+
+      <div id="form-login-pane" class="auth-pane">
+        <label class="field-label" for="login-identifier">Email / Username</label>
+        <input type="text" id="login-identifier" class="nb-input" placeholder="commuter@komutin.id" />
+        <label class="field-label" for="login-password">Password</label>
+        <input type="password" id="login-password" class="nb-input" placeholder="Enter password" />
+        <div class="form-error is-hidden" id="login-error"></div>
+        <button type="button" class="btn btn-cobalt btn-full" id="btn-submit-login">Sign In</button>
+      </div>
+
+      <div id="form-signup-pane" class="auth-pane is-hidden">
+        <label class="field-label" for="signup-name">Full Name</label>
+        <input type="text" id="signup-name" class="nb-input" placeholder="Budi Santoso" />
+        <label class="field-label" for="signup-username">Username</label>
+        <input type="text" id="signup-username" class="nb-input" placeholder="jakartarider" />
+        <label class="field-label" for="signup-email">Email</label>
+        <input type="email" id="signup-email" class="nb-input" placeholder="budi@komutin.id" />
+        <label class="field-label" for="signup-password">Password</label>
+        <input type="password" id="signup-password" class="nb-input" placeholder="Minimum 6 characters" />
+        <div class="form-error is-hidden" id="signup-error"></div>
+        <button type="button" class="btn btn-cobalt btn-full" id="btn-submit-signup">Create Account</button>
+      </div>
+
+      <div id="form-profile-pane" class="auth-pane is-hidden">
+        <div class="kv-list">
+          <div class="kv-row"><span class="kv-key">Name</span><span class="kv-val" id="profile-name">-</span></div>
+          <div class="kv-row"><span class="kv-key">Username</span><span class="kv-val mono" id="profile-username">-</span></div>
+          <div class="kv-row"><span class="kv-key">Email</span><span class="kv-val mono" id="profile-email">-</span></div>
+          <div class="kv-row"><span class="kv-key">Role</span><span class="badge badge-blue mono" id="profile-role">COMMUTER</span></div>
+          <div class="kv-row"><span class="kv-key">Points</span><span class="badge badge-cream mono" id="profile-points">0</span></div>
+        </div>
+        <button type="button" class="btn btn-danger-outline btn-full" id="btn-auth-logout">Sign Out &amp; Switch to Alpha</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/simulator/script.js"></script>
+</body>
+</html>

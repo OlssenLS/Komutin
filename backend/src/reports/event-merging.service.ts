@@ -36,6 +36,11 @@ export interface MergedFeedCard {
   affectedLines: string[];
   totalReports: number;
   reportCount: number; // compatibility
+  votes: {
+    upvotes: number;
+    downvotes: number;
+    netScore: number;
+  };
   isSkippedOrClosed: boolean;
   isStationClosed: boolean;
   isLineBlocked: boolean;
@@ -233,6 +238,7 @@ interface ActiveDisruptionNode {
   subCategory: string;
   subType: string | null;
   reportCount: number;
+  resolvedCount: number;
   isStationClosed: boolean;
   isLineBlocked: boolean;
   directionScope: DirectionScope;
@@ -465,6 +471,7 @@ export class EventMergingService {
           subCategory,
           subType: entry.subType ?? null,
           reportCount: Number(entry.reportCount) || 0,
+          resolvedCount: Number(entry.resolvedCount) || 0,
           isStationClosed: meta.isStationClosed,
           isLineBlocked: meta.isLineBlocked,
           directionScope: meta.directionScope,
@@ -877,6 +884,7 @@ export class EventMergingService {
         .filter((name): name is string => Boolean(name));
 
       const totalReports = cluster.reduce((sum, n) => sum + n.reportCount, 0);
+      const totalResolved = cluster.reduce((sum, n) => sum + n.resolvedCount, 0);
       const topNotes = deduplicateNotes(cluster.flatMap((n) => n.topNotes));
       const newestUpdatedAt = new Date(
         Math.max(...cluster.map((n) => new Date(n.updatedAt).getTime())),
@@ -955,6 +963,11 @@ export class EventMergingService {
         affectedLines,
         totalReports,
         reportCount: totalReports,
+        votes: {
+          upvotes: totalReports,
+          downvotes: totalResolved,
+          netScore: totalReports - totalResolved,
+        },
         isSkippedOrClosed: isStationClosed,
         isStationClosed,
         isLineBlocked,
@@ -992,6 +1005,7 @@ export class EventMergingService {
           const op = getStationOperator(runStations[0]);
 
           let totalReports = 0;
+          let totalResolved = 0;
           const allNotes: string[] = [];
           const crowdNames: string[] = [];
           let maxUpdatedAt = new Date(0);
@@ -1015,6 +1029,7 @@ export class EventMergingService {
                 this.delayMatchesLine(key, entry, lineName)
               ) {
                 totalReports += Number(entry.majorCount) || 0;
+                totalResolved += Number(entry.resolvedCount) || 0;
                 if (Array.isArray(entry.topNotes)) {
                   allNotes.push(...entry.topNotes);
                 }
@@ -1047,6 +1062,11 @@ export class EventMergingService {
             affectedLines: [lineName],
             totalReports,
             reportCount: totalReports,
+            votes: {
+              upvotes: totalReports,
+              downvotes: totalResolved,
+              netScore: totalReports - totalResolved,
+            },
             isSkippedOrClosed: false,
             isStationClosed: false,
             isLineBlocked: false,

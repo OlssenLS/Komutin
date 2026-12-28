@@ -414,6 +414,11 @@ export enum ReportStatus {
     "affectedLines": ["Bogor Line"],
     "totalReports": 5,
     "reportCount": 5,
+    "votes": {
+      "upvotes": 5,
+      "downvotes": 1,
+      "netScore": 4
+    },
     "isSkippedOrClosed": true,
     "isStationClosed": true,
     "isLineBlocked": true,

@@ -201,6 +201,7 @@ describe('EventMergingService', () => {
       expect(feed[0].epicenterStationIds).toHaveLength(2);
       expect(feed[0].affectedDownstreamStationIds).toEqual(['st-tebet']);
       expect(feed[0].totalReports).toBe(8);
+      expect(feed[0].votes).toEqual({ upvotes: 8, downvotes: 0, netScore: 8 });
       // Uses min(startedAt) and max(expiresAt) across epicenter nodes
       expect(feed[0].startedAt).toBe(new Date(now.getTime() - 10 * 60 * 1000).toISOString());
       expect(feed[0].expiresAt).toBe(future);
@@ -724,7 +725,42 @@ describe('EventMergingService', () => {
       expect(feed).toHaveLength(1);
       expect(feed[0].type).toBe('MASSIVE_DELAY_EVENT');
       expect(feed[0].totalReports).toBe(12);
+      expect(feed[0].votes).toEqual({ upvotes: 12, downvotes: 0, netScore: 12 });
       expect(feed[0].crowdImpact).toContain('Stasiun Duri');
+    });
+
+    it('computes upvote/downvote counts strictly from affected stations on the global feed card', () => {
+      const cikini = makeStation({ id: 'st-cikini', name: 'Stasiun Cikini', lineNames: ['Bogor Line'] });
+      const manggarai = makeStation({ id: 'st-manggarai', name: 'Stasiun Manggarai', isTransitHub: true, lineNames: ['Bogor Line', 'Cikarang Line'] });
+      const bogor = makeStation({ id: 'st-bogor', name: 'Stasiun Bogor', lineNames: ['Bogor Line'] });
+
+      const feed = service.synthesizeFeed(
+        [cikini, manggarai, bogor],
+        [
+          makeLiveStatus(cikini, now, {
+            disruptionState: {
+              TRACK_INCIDENT: { subCategory: 'TRACK_INCIDENT', status: 'ACTIVE', reportCount: 4, resolvedCount: 1, affectedLineIds: ['Bogor Line'], expiresAt: future },
+            },
+          }),
+          makeLiveStatus(manggarai, now, {
+            disruptionState: {
+              TRACK_INCIDENT: { subCategory: 'TRACK_INCIDENT', status: 'ACTIVE', reportCount: 3, resolvedCount: 2, affectedLineIds: ['Bogor Line'], expiresAt: future },
+            },
+          }),
+          // Unrelated separate station (Bogor) must NOT leak into Cikini-Manggarai votes
+          makeLiveStatus(bogor, now, {
+            disruptionState: {
+              FLOOD_WEATHER: { subCategory: 'FLOOD_WEATHER', status: 'ACTIVE', reportCount: 9, resolvedCount: 5, affectedLineIds: ['Bogor Line'], expiresAt: future },
+            },
+          }),
+        ],
+        now,
+      );
+
+      const trackCard = feed.find((c) => c.subCategory === 'TRACK_INCIDENT');
+      const floodCard = feed.find((c) => c.subCategory === 'FLOOD_WEATHER');
+      expect(trackCard?.votes).toEqual({ upvotes: 7, downvotes: 3, netScore: 4 });
+      expect(floodCard?.votes).toEqual({ upvotes: 9, downvotes: 5, netScore: 4 });
     });
   });
 });

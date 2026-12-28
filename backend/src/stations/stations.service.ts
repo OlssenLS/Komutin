@@ -13,6 +13,7 @@ import {
   ReportCategory,
   ReportSubCategory,
   ReportStatus,
+  InfrastructureFaultSubType,
 } from '@prisma/client';
 
 export interface StationWithDistance extends Station {
@@ -47,12 +48,15 @@ const VALID_FACILITIES: string[] = [
 ];
 
 const VALID_DISRUPTIONS: string[] = [
-  ReportSubCategory.FLOOD_WEATHER,
-  ReportSubCategory.POWER_SIGNAL,
   ReportSubCategory.TRACK_INCIDENT,
-  ReportSubCategory.FIRE_SMOKE,
-  ReportSubCategory.STATION_CLOSED,
-  ReportSubCategory.MEDICAL_SECURITY,
+  ReportSubCategory.INFRASTRUCTURE_FAULT,
+  ReportSubCategory.FLOOD_WEATHER,
+  ReportSubCategory.FIRE_HAZARD,
+  ReportSubCategory.PUBLIC_SECURITY,
+  ReportSubCategory.OTHERS,
+  ...Object.values(InfrastructureFaultSubType).map(
+    (subType) => `${ReportSubCategory.INFRASTRUCTURE_FAULT}:${subType}`,
+  ),
 ];
 
 function isFacilityActive(entry: any, now: Date): boolean {
@@ -167,11 +171,13 @@ export class StationsService {
         id: true,
         category: true,
         subCategory: true,
+        subType: true,
         note: true,
         stationId: true,
         lineId: true,
         destinationStationId: true,
         isSkippedOrClosed: true,
+        isLineBlocked: true,
         isResolution: true,
         status: true,
         expiresAt: true,
@@ -529,6 +535,13 @@ export class StationsService {
         const parsedDestId = parts[1] && parts[1] !== 'ALL' ? parts[1] : null;
         if (parsedLineId) resolutionWhere.lineId = parsedLineId;
         if (parsedDestId) resolutionWhere.destinationStationId = parsedDestId;
+      } else if (
+        dto.category === ReportCategory.DISRUPTION &&
+        dto.targetKey.startsWith(`${ReportSubCategory.INFRASTRUCTURE_FAULT}:`)
+      ) {
+        const [, parsedSubType] = dto.targetKey.split(':');
+        resolutionWhere.subCategory = ReportSubCategory.INFRASTRUCTURE_FAULT;
+        resolutionWhere.subType = parsedSubType as InfrastructureFaultSubType;
       } else {
         resolutionWhere.subCategory = dto.targetKey as ReportSubCategory;
       }
@@ -547,6 +560,7 @@ export class StationsService {
       // 5. Audit log resolution
       let lineId: string | null = null;
       let destinationStationId: string | null = null;
+      let subType: InfrastructureFaultSubType | null = null;
       let subCategory: ReportSubCategory = ReportSubCategory.NORMAL;
 
       if (dto.category === ReportCategory.DELAY) {
@@ -554,6 +568,13 @@ export class StationsService {
         lineId = parts[0] && parts[0] !== 'ALL' ? parts[0] : null;
         destinationStationId = parts[1] && parts[1] !== 'ALL' ? parts[1] : null;
         subCategory = ReportSubCategory.MINOR;
+      } else if (
+        dto.category === ReportCategory.DISRUPTION &&
+        dto.targetKey.startsWith(`${ReportSubCategory.INFRASTRUCTURE_FAULT}:`)
+      ) {
+        const [, parsedSubType] = dto.targetKey.split(':');
+        subCategory = ReportSubCategory.INFRASTRUCTURE_FAULT;
+        subType = parsedSubType as InfrastructureFaultSubType;
       } else {
         subCategory = dto.targetKey as ReportSubCategory;
       }
@@ -564,6 +585,7 @@ export class StationsService {
           stationId,
           category: dto.category,
           subCategory,
+          subType,
           lineId,
           destinationStationId,
           userLatitude: dto.userLatitude,

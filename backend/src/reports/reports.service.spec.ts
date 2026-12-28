@@ -4,7 +4,13 @@ import { ReportsService } from './reports.service.js';
 import { EventMergingService } from './event-merging.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StationsService } from '../stations/stations.service.js';
-import { ReportCategory, ReportSubCategory, ReportStatus, TransportType } from '@prisma/client';
+import {
+  ReportCategory,
+  ReportSubCategory,
+  ReportStatus,
+  TransportType,
+  InfrastructureFaultSubType,
+} from '@prisma/client';
 
 describe('ReportsService', () => {
   let service: ReportsService;
@@ -346,7 +352,11 @@ describe('ReportsService', () => {
                 reportCount: 1,
                 resolvedCount: 0,
                 status: 'PENDING_QUORUM',
+                isStationClosed: false,
                 isSkippedOrClosed: false,
+                isLineBlocked: true,
+                directionScope: 'BOTH',
+                mergeScope: 'LINE_SCOPED',
                 affectedLineIds: ['Bogor Line'],
                 topNotes: ['Genangan baru'],
               }),
@@ -369,36 +379,63 @@ describe('ReportsService', () => {
       ).rejects.toThrow(/does not serve line/);
     });
 
-    it('should auto-set isSkippedOrClosed=true for STATION_CLOSED even if omitted', async () => {
+    it('should require subType for INFRASTRUCTURE_FAULT and reject it on other categories', async () => {
+      await expect(
+        service.createReport('user-456', {
+          stationId: 'station-manggarai',
+          category: ReportCategory.DISRUPTION,
+          subCategory: ReportSubCategory.INFRASTRUCTURE_FAULT,
+          userLatitude: -6.2099,
+          userLongitude: 106.8497,
+        }),
+      ).rejects.toThrow(/subType is required/);
+
+      await expect(
+        service.createReport('user-456', {
+          stationId: 'station-manggarai',
+          category: ReportCategory.DISRUPTION,
+          subCategory: ReportSubCategory.FLOOD_WEATHER,
+          subType: InfrastructureFaultSubType.POWER_OUTAGE,
+          userLatitude: -6.2099,
+          userLongitude: 106.8497,
+        }),
+      ).rejects.toThrow(/only allowed when subCategory is INFRASTRUCTURE_FAULT/);
+    });
+
+    it('should key INFRASTRUCTURE_FAULT by subType and apply POWER_OUTAGE station-only defaults', async () => {
       mockTx.disruptionReport.findFirst.mockResolvedValue(null);
       mockTx.disruptionReport.create.mockResolvedValueOnce({
         ...mockReport,
-        id: 'closed-1',
+        id: 'infra-1',
         category: ReportCategory.DISRUPTION,
-        subCategory: ReportSubCategory.STATION_CLOSED,
-        isSkippedOrClosed: true,
+        subCategory: ReportSubCategory.INFRASTRUCTURE_FAULT,
+        subType: InfrastructureFaultSubType.POWER_OUTAGE,
+        isSkippedOrClosed: false,
+        isLineBlocked: false,
         status: ReportStatus.PENDING_QUORUM,
       });
 
       await service.createReport('user-456', {
         stationId: 'station-manggarai',
         category: ReportCategory.DISRUPTION,
-        subCategory: ReportSubCategory.STATION_CLOSED,
+        subCategory: ReportSubCategory.INFRASTRUCTURE_FAULT,
+        subType: InfrastructureFaultSubType.POWER_OUTAGE,
         userLatitude: -6.2099,
         userLongitude: 106.8497,
+        note: 'Lampu dan lift mati',
       });
 
-      expect(mockTx.disruptionReport.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ isSkippedOrClosed: true }),
-        }),
-      );
       expect(mockTx.stationLiveStatus.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
           update: expect.objectContaining({
             disruptionState: expect.objectContaining({
-              STATION_CLOSED: expect.objectContaining({
-                isSkippedOrClosed: true,
+              'INFRASTRUCTURE_FAULT:POWER_OUTAGE': expect.objectContaining({
+                subCategory: ReportSubCategory.INFRASTRUCTURE_FAULT,
+                subType: InfrastructureFaultSubType.POWER_OUTAGE,
+                directionScope: 'NONE',
+                isLineBlocked: false,
+                mergeScope: 'NONE',
+                isStationClosed: false,
                 reportCount: 1,
               }),
             }),
@@ -407,7 +444,61 @@ describe('ReportsService', () => {
       );
     });
 
-    it('should require 3 votes for isSkippedOrClosed on non-STATION_CLOSED disruption and promote PENDING_QUORUM rows to ACTIVE on quorum', async () => {
+    it('should require destinationStationId for ROLLING_STOCK_BREAKDOWN and compute ONE_WAY', async () => {
+      await expect(
+        service.createReport('user-456', {
+          stationId: 'station-manggarai',
+          category: ReportCategory.DISRUPTION,
+          subCategory: ReportSubCategory.INFRASTRUCTURE_FAULT,
+          subType: InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN,
+          userLatitude: -6.2099,
+          userLongitude: 106.8497,
+        }),
+      ).rejects.toThrow(/destinationStationId is required/);
+
+      mockPrismaService.station.findUnique.mockResolvedValueOnce({
+        id: 'station-bogor',
+        name: 'Stasiun Bogor',
+      });
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+      mockTx.disruptionReport.create.mockResolvedValueOnce({
+        ...mockReport,
+        id: 'rsb-1',
+        category: ReportCategory.DISRUPTION,
+        subCategory: ReportSubCategory.INFRASTRUCTURE_FAULT,
+        subType: InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN,
+        destinationStationId: 'station-bogor',
+        isSkippedOrClosed: false,
+        status: ReportStatus.PENDING_QUORUM,
+      });
+
+      await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.DISRUPTION,
+        subCategory: ReportSubCategory.INFRASTRUCTURE_FAULT,
+        subType: InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN,
+        destinationStationId: 'station-bogor',
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+      });
+
+      expect(mockTx.stationLiveStatus.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            disruptionState: expect.objectContaining({
+              'INFRASTRUCTURE_FAULT:ROLLING_STOCK_BREAKDOWN': expect.objectContaining({
+                directionScope: 'ONE_WAY',
+                isLineBlocked: true,
+                mergeScope: 'LINE_SCOPED',
+                destinationStationId: 'station-bogor',
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should require 3 votes for isStationClosed on FLOOD_WEATHER (upgrading to STATION_WIDE) and promote PENDING_QUORUM rows to ACTIVE on quorum', async () => {
       const now = new Date();
       const startedAt = new Date(now.getTime() - 30 * 60 * 1000).toISOString();
       const futureExp = new Date(now.getTime() + 90 * 60 * 1000);
@@ -419,6 +510,7 @@ describe('ReportsService', () => {
         category: ReportCategory.DISRUPTION,
         subCategory: ReportSubCategory.FLOOD_WEATHER,
         isSkippedOrClosed: true,
+        isLineBlocked: null,
         status: ReportStatus.PENDING_QUORUM,
       });
       mockTx.$queryRaw.mockResolvedValueOnce([
@@ -433,7 +525,11 @@ describe('ReportsService', () => {
               reportCount: 2,
               resolvedCount: 0,
               status: 'PENDING_QUORUM',
+              isStationClosed: false,
               isSkippedOrClosed: false,
+              isLineBlocked: true,
+              directionScope: 'BOTH',
+              mergeScope: 'LINE_SCOPED',
               affectedLineIds: ['Bogor Line'],
               topNotes: ['Banjir'],
               startedAt,
@@ -442,22 +538,25 @@ describe('ReportsService', () => {
           },
         },
       ]);
-      // Only 1 earlier report had isSkippedOrClosed: true -> total 2/3 (not quorum yet for flag),
-      // while total reportCount reaches 3 -> status flips to ACTIVE and rows are promoted.
+      // 2 earlier reports + 1 new = 3/3 isStationClosed -> upgrades FLOOD_WEATHER to STATION_WIDE
       mockTx.disruptionReport.findMany.mockResolvedValueOnce([
         {
           id: 'dis-1',
           status: ReportStatus.PENDING_QUORUM,
           isSkippedOrClosed: true,
+          isLineBlocked: null,
           expiresAt: futureExp,
           lineId: 'Bogor Line',
+          destinationStationId: null,
         },
         {
           id: 'dis-2',
           status: ReportStatus.PENDING_QUORUM,
-          isSkippedOrClosed: false,
+          isSkippedOrClosed: true,
+          isLineBlocked: null,
           expiresAt: futureExp,
           lineId: 'Cikarang Line',
+          destinationStationId: null,
         },
       ]);
 
@@ -466,7 +565,7 @@ describe('ReportsService', () => {
         category: ReportCategory.DISRUPTION,
         subCategory: ReportSubCategory.FLOOD_WEATHER,
         lineName: 'krl-bogor',
-        isSkippedOrClosed: true,
+        isStationClosed: true,
         userLatitude: -6.2099,
         userLongitude: 106.8497,
       });
@@ -483,8 +582,88 @@ describe('ReportsService', () => {
               FLOOD_WEATHER: expect.objectContaining({
                 reportCount: 3,
                 status: 'ACTIVE',
-                isSkippedOrClosed: false,
+                isStationClosed: true,
+                isSkippedOrClosed: true,
+                isLineBlocked: true,
+                mergeScope: 'STATION_WIDE',
                 affectedLineIds: ['Bogor Line', 'Cikarang Line'],
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should default PUBLIC_SECURITY isLineBlocked=false and flip to true only after 3 votes', async () => {
+      const now = new Date();
+      const startedAt = new Date(now.getTime() - 10 * 60 * 1000).toISOString();
+      const futureExp = new Date(now.getTime() + 90 * 60 * 1000);
+
+      mockTx.disruptionReport.findFirst.mockResolvedValue(null);
+      mockTx.disruptionReport.create.mockResolvedValueOnce({
+        ...mockReport,
+        id: 'sec-2',
+        category: ReportCategory.DISRUPTION,
+        subCategory: ReportSubCategory.PUBLIC_SECURITY,
+        isSkippedOrClosed: false,
+        isLineBlocked: true,
+        status: ReportStatus.PENDING_QUORUM,
+      });
+      mockTx.$queryRaw.mockResolvedValueOnce([
+        {
+          stationId: 'station-manggarai',
+          crowdState: {},
+          delayState: {},
+          facilityState: {},
+          disruptionState: {
+            PUBLIC_SECURITY: {
+              subCategory: ReportSubCategory.PUBLIC_SECURITY,
+              reportCount: 1,
+              resolvedCount: 0,
+              status: 'PENDING_QUORUM',
+              isStationClosed: false,
+              isSkippedOrClosed: false,
+              isLineBlocked: false,
+              directionScope: 'BOTH',
+              mergeScope: 'STATION_WIDE',
+              affectedLineIds: [],
+              topNotes: [],
+              startedAt,
+              expiresAt: futureExp.toISOString(),
+            },
+          },
+        },
+      ]);
+      mockTx.disruptionReport.findMany.mockResolvedValueOnce([
+        {
+          id: 'sec-1',
+          status: ReportStatus.PENDING_QUORUM,
+          isSkippedOrClosed: false,
+          isLineBlocked: true,
+          expiresAt: futureExp,
+          lineId: null,
+          destinationStationId: null,
+        },
+      ]);
+
+      await service.createReport('user-456', {
+        stationId: 'station-manggarai',
+        category: ReportCategory.DISRUPTION,
+        subCategory: ReportSubCategory.PUBLIC_SECURITY,
+        isLineBlocked: true,
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+      });
+
+      // Only 2/3 votes have isLineBlocked=true -> stays false until quorum (3)
+      expect(mockTx.stationLiveStatus.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            disruptionState: expect.objectContaining({
+              PUBLIC_SECURITY: expect.objectContaining({
+                reportCount: 2,
+                isLineBlocked: false,
+                mergeScope: 'STATION_WIDE',
               }),
             }),
           }),

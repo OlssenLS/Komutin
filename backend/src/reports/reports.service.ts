@@ -17,7 +17,78 @@ import {
   ReportCategory,
   ReportSubCategory,
   ReportStatus,
+  InfrastructureFaultSubType,
 } from '@prisma/client';
+
+export type DirectionScope = 'NONE' | 'ONE_WAY' | 'BOTH';
+export type MergeScope = 'NONE' | 'LINE_SCOPED' | 'STATION_WIDE';
+
+export interface DisruptionDefaults {
+  directionScope: DirectionScope;
+  isLineBlocked: boolean;
+  mergeScope: MergeScope;
+}
+
+export function getDisruptionDefaults(
+  subCategory: ReportSubCategory,
+  subType: InfrastructureFaultSubType | null,
+  isStationClosed: boolean,
+): DisruptionDefaults {
+  switch (subCategory) {
+    case ReportSubCategory.TRACK_INCIDENT:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: true,
+        mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+      };
+    case ReportSubCategory.INFRASTRUCTURE_FAULT:
+      if (subType === InfrastructureFaultSubType.POWER_OUTAGE) {
+        return {
+          directionScope: 'NONE',
+          isLineBlocked: false,
+          mergeScope: isStationClosed ? 'STATION_WIDE' : 'NONE',
+        };
+      }
+      if (subType === InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN) {
+        return {
+          directionScope: 'ONE_WAY',
+          isLineBlocked: true,
+          mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+        };
+      }
+      // SIGNAL_FAILURE | BROKEN_SWITCH | TRACTION_POWER
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: true,
+        mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+      };
+    case ReportSubCategory.FLOOD_WEATHER:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: true,
+        mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+      };
+    case ReportSubCategory.FIRE_HAZARD:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: true,
+        mergeScope: 'STATION_WIDE',
+      };
+    case ReportSubCategory.PUBLIC_SECURITY:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: isStationClosed,
+        mergeScope: 'STATION_WIDE',
+      };
+    case ReportSubCategory.OTHERS:
+    default:
+      return {
+        directionScope: 'BOTH',
+        isLineBlocked: isStationClosed,
+        mergeScope: isStationClosed ? 'STATION_WIDE' : 'LINE_SCOPED',
+      };
+  }
+}
 
 export type DisruptionAlertCard = MergedFeedCard;
 export type { MergedFeedCard, FeedCardType };
@@ -69,12 +140,12 @@ export function formatSubCategoryHeadline(
   subCategory: string,
 ): string {
   const titles: Record<string, string> = {
-    FLOOD_WEATHER: 'Banjir / Cuaca Ekstrem',
-    POWER_SIGNAL: 'Gangguan Listrik / Sinyal',
     TRACK_INCIDENT: 'Kendala Jalur Rel',
-    FIRE_SMOKE: 'Kebakaran / Asap',
-    STATION_CLOSED: 'Stasiun Ditutup Sementara',
-    MEDICAL_SECURITY: 'Darurat Medis / Keamanan',
+    INFRASTRUCTURE_FAULT: 'Gangguan Infrastruktur',
+    FLOOD_WEATHER: 'Banjir / Cuaca Ekstrem',
+    FIRE_HAZARD: 'Bahaya Kebakaran / Asap',
+    PUBLIC_SECURITY: 'Gangguan Keamanan / Publik',
+    OTHERS: 'Kendala Operasional',
   };
   const label = titles[subCategory] || subCategory.replace(/_/g, ' ');
   return `${label} di ${stationName}`;
@@ -156,14 +227,53 @@ export class ReportsService {
     const lineInput = matchedStationLine ?? rawLineInput;
     let validatedDestStation: any = null;
 
-    if (
-      dto.category === ReportCategory.DISRUPTION &&
-      rawLineInput &&
-      stationLines.length > 0 &&
-      !matchedStationLine
-    ) {
+    // Validate optional subType & direction rules for DISRUPTION
+    let resolvedSubType: InfrastructureFaultSubType | null = null;
+    if (dto.category === ReportCategory.DISRUPTION) {
+      if (dto.subCategory === ReportSubCategory.INFRASTRUCTURE_FAULT) {
+        if (!dto.subType) {
+          throw new BadRequestException(
+            `subType is required for INFRASTRUCTURE_FAULT. Valid options: ${Object.values(InfrastructureFaultSubType).join(', ')}`,
+          );
+        }
+        resolvedSubType = dto.subType;
+      } else if (dto.subType) {
+        throw new BadRequestException(
+          `subType is only allowed when subCategory is INFRASTRUCTURE_FAULT.`,
+        );
+      }
+
+      if (
+        rawLineInput &&
+        stationLines.length > 0 &&
+        !matchedStationLine
+      ) {
+        throw new BadRequestException(
+          `Station "${station.name}" does not serve line "${rawLineInput}". Served lines: ${stationLines.join(', ')}`,
+        );
+      }
+
+      // ROLLING_STOCK_BREAKDOWN is ONE_WAY and bound to destinationStationId
+      if (
+        resolvedSubType === InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN
+      ) {
+        if (!dto.destinationStationId || !dto.destinationStationId.trim()) {
+          throw new BadRequestException(
+            'destinationStationId is required for INFRASTRUCTURE_FAULT with subType ROLLING_STOCK_BREAKDOWN.',
+          );
+        }
+        validatedDestStation = await this.prisma.station.findUnique({
+          where: { id: dto.destinationStationId.trim() },
+        });
+        if (!validatedDestStation) {
+          throw new BadRequestException(
+            `Destination station with ID "${dto.destinationStationId}" was not found.`,
+          );
+        }
+      }
+    } else if (dto.subType) {
       throw new BadRequestException(
-        `Station "${station.name}" does not serve line "${rawLineInput}". Served lines: ${stationLines.join(', ')}`,
+        'subType is only allowed when category is DISRUPTION and subCategory is INFRASTRUCTURE_FAULT.',
       );
     }
 
@@ -272,6 +382,9 @@ export class ReportsService {
         dto.category === ReportCategory.DISRUPTION
       ) {
         whereClause.subCategory = dto.subCategory;
+        if (dto.category === ReportCategory.DISRUPTION && resolvedSubType) {
+          whereClause.subType = resolvedSubType;
+        }
       }
 
       const existingReport = await tx.disruptionReport.findFirst({
@@ -343,11 +456,15 @@ export class ReportsService {
           ? ReportStatus.PENDING_QUORUM
           : ReportStatus.ACTIVE;
 
-      const isSkippedOrClosedReport =
-        dto.category === ReportCategory.DISRUPTION &&
-        dto.subCategory === ReportSubCategory.STATION_CLOSED
-          ? true
-          : (dto.isSkippedOrClosed ?? false);
+      const isStationClosedReport =
+        dto.category === ReportCategory.DISRUPTION
+          ? Boolean(dto.isStationClosed ?? dto.isSkippedOrClosed ?? false)
+          : false;
+
+      const isLineBlockedReport =
+        dto.category === ReportCategory.DISRUPTION
+          ? (dto.isLineBlocked ?? null)
+          : null;
 
       let newReport = await tx.disruptionReport.create({
         data: {
@@ -355,10 +472,12 @@ export class ReportsService {
           stationId: dto.stationId,
           category: dto.category,
           subCategory: dto.subCategory,
+          subType: resolvedSubType,
           note: dto.note?.trim() || null,
           lineId: lineInput,
           destinationStationId: dto.destinationStationId?.trim() || null,
-          isSkippedOrClosed: isSkippedOrClosedReport,
+          isSkippedOrClosed: isStationClosedReport,
+          isLineBlocked: isLineBlockedReport,
           isResolution: false,
           userLatitude: dto.userLatitude,
           userLongitude: dto.userLongitude,
@@ -452,7 +571,9 @@ export class ReportsService {
         currentFacility.expiresAt = expiresAt.toISOString();
         facilityState[facilityKey] = currentFacility;
       } else if (dto.category === ReportCategory.DISRUPTION) {
-        const disruptionKey = dto.subCategory;
+        const disruptionKey = resolvedSubType
+          ? `${dto.subCategory}:${resolvedSubType}`
+          : dto.subCategory;
         const existingDisruption = disruptionState[disruptionKey];
         const isExistingDisruptionActive =
           existingDisruption?.expiresAt &&
@@ -466,6 +587,7 @@ export class ReportsService {
                 stationId: dto.stationId,
                 category: ReportCategory.DISRUPTION,
                 subCategory: dto.subCategory,
+                ...(resolvedSubType ? { subType: resolvedSubType } : {}),
                 isResolution: false,
                 expiresAt: { gt: now },
                 ...(existingDisruption.startedAt
@@ -476,17 +598,21 @@ export class ReportsService {
                 id: true,
                 status: true,
                 isSkippedOrClosed: true,
+                isLineBlocked: true,
                 expiresAt: true,
                 lineId: true,
+                destinationStationId: true,
               },
             })
           : [
               {
                 id: newReport.id,
                 status: newReport.status,
-                isSkippedOrClosed: isSkippedOrClosedReport,
+                isSkippedOrClosed: isStationClosedReport,
+                isLineBlocked: isLineBlockedReport,
                 expiresAt,
                 lineId: lineInput,
+                destinationStationId: dto.destinationStationId?.trim() || null,
               },
             ];
 
@@ -498,15 +624,34 @@ export class ReportsService {
           windowRows.push({
             id: newReport.id,
             status: newReport.status,
-            isSkippedOrClosed: isSkippedOrClosedReport,
+            isSkippedOrClosed: isStationClosedReport,
+            isLineBlocked: isLineBlockedReport,
             expiresAt,
             lineId: lineInput,
+            destinationStationId: dto.destinationStationId?.trim() || null,
           });
         }
 
         const reportCount = windowRows.length;
         const isQuorumReached = reportCount >= 3;
-        const skippedCount = windowRows.filter((r) => r.isSkippedOrClosed).length;
+        const stationClosedCount = windowRows.filter((r) => r.isSkippedOrClosed).length;
+        const isStationClosed = stationClosedCount >= 3;
+        const lineBlockedVotes = windowRows.filter((r) => r.isLineBlocked === true).length;
+
+        const defaults = getDisruptionDefaults(
+          dto.subCategory,
+          resolvedSubType,
+          isStationClosed,
+        );
+
+        // PUBLIC_SECURITY / OTHERS default to isLineBlocked=false unless 3 votes flag it true
+        // (or station is closed). POWER_OUTAGE stays station-only (false).
+        const isLineBlocked =
+          dto.subCategory === ReportSubCategory.PUBLIC_SECURITY ||
+          dto.subCategory === ReportSubCategory.OTHERS
+            ? defaults.isLineBlocked || lineBlockedVotes >= 3
+            : defaults.isLineBlocked;
+
         const affectedLineIds = Array.from(
           new Set(
             windowRows
@@ -539,10 +684,19 @@ export class ReportsService {
           ? existingDisruption
           : {
               subCategory: dto.subCategory,
+              subType: resolvedSubType,
               reportCount: 0,
               resolvedCount: 0,
               status: 'PENDING_QUORUM',
+              isStationClosed: false,
               isSkippedOrClosed: false,
+              isLineBlocked: defaults.isLineBlocked,
+              directionScope: defaults.directionScope,
+              mergeScope: defaults.mergeScope,
+              destinationStationId:
+                resolvedSubType === InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN
+                  ? (validatedDestStation?.id ?? null)
+                  : null,
               affectedLineIds: [],
               topNote: null,
               topNotes: [],
@@ -552,11 +706,18 @@ export class ReportsService {
 
         const currentDisruption = {
           ...baseDisruption,
+          subType: resolvedSubType,
           reportCount,
           status: isQuorumReached ? 'ACTIVE' : 'PENDING_QUORUM',
-          isSkippedOrClosed:
-            dto.subCategory === ReportSubCategory.STATION_CLOSED ||
-            skippedCount >= 3,
+          isStationClosed,
+          isSkippedOrClosed: isStationClosed,
+          isLineBlocked,
+          directionScope: defaults.directionScope,
+          mergeScope: defaults.mergeScope,
+          destinationStationId:
+            resolvedSubType === InfrastructureFaultSubType.ROLLING_STOCK_BREAKDOWN
+              ? (validatedDestStation?.id ?? baseDisruption.destinationStationId ?? null)
+              : null,
           affectedLineIds,
           topNotes: addTopNote(baseDisruption.topNotes, dto.note),
           expiresAt: latestExpiresAt.toISOString(),
@@ -748,11 +909,13 @@ export class ReportsService {
         id: true,
         category: true,
         subCategory: true,
+        subType: true,
         note: true,
         stationId: true,
         lineId: true,
         destinationStationId: true,
         isSkippedOrClosed: true,
+        isLineBlocked: true,
         isResolution: true,
         status: true,
         expiresAt: true,
@@ -777,11 +940,13 @@ export class ReportsService {
         id: true,
         category: true,
         subCategory: true,
+        subType: true,
         note: true,
         stationId: true,
         lineId: true,
         destinationStationId: true,
         isSkippedOrClosed: true,
+        isLineBlocked: true,
         isResolution: true,
         status: true,
         expiresAt: true,

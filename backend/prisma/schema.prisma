@@ -67,12 +67,20 @@ enum ReportSubCategory {
   TOILET
 
   // Disruption Subcategories (Operational Emergencies)
-  FLOOD_WEATHER
-  POWER_SIGNAL
   TRACK_INCIDENT
-  FIRE_SMOKE
-  STATION_CLOSED
-  MEDICAL_SECURITY
+  INFRASTRUCTURE_FAULT
+  FLOOD_WEATHER
+  FIRE_HAZARD
+  PUBLIC_SECURITY
+  OTHERS
+}
+
+enum InfrastructureFaultSubType {
+  POWER_OUTAGE
+  SIGNAL_FAILURE
+  BROKEN_SWITCH
+  TRACTION_POWER
+  ROLLING_STOCK_BREAKDOWN
 }
 
 enum ReportStatus {
@@ -132,17 +140,19 @@ model DisruptionReport {
   // Classification
   category             ReportCategory
   subCategory          ReportSubCategory
+  subType              InfrastructureFaultSubType? // Optional sub-type for INFRASTRUCTURE_FAULT
   note                 String?           @db.VarChar(120) // Optional 1-line commuter context (replaces free-text title)
 
   // Spatial & Directional Context
   stationId            String
   station              Station           @relation("StationReports", fields: [stationId], references: [id], onDelete: Cascade)
-  lineId               String?           // e.g. "krl-bogor", "tj-koridor-9"
-  destinationStationId String?           // System-constrained terminus for DELAY
+  lineId               String?           // e.g. "Bogor Line"
+  destinationStationId String?           // System-constrained terminus for DELAY / ROLLING_STOCK_BREAKDOWN
   destinationStation   Station?          @relation("DestinationStationReports", fields: [destinationStationId], references: [id], onDelete: SetNull)
   
   // Action Flags
   isSkippedOrClosed    Boolean           @default(false) // True if station is bypassed/closed due to disruption
+  isLineBlocked        Boolean?          // Optional user signal (e.g. "Trains not passing" on PUBLIC_SECURITY)
   isResolution         Boolean           @default(false) // True if user tapped "Sudah Normal"
 
   // Geofence Audit

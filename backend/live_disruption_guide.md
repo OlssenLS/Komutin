@@ -59,12 +59,20 @@ export enum ReportSubCategory {
   TOILET = 'TOILET',
 
   // DISRUPTION
-  FLOOD_WEATHER = 'FLOOD_WEATHER',
-  POWER_SIGNAL = 'POWER_SIGNAL',
   TRACK_INCIDENT = 'TRACK_INCIDENT',
-  FIRE_SMOKE = 'FIRE_SMOKE',
-  STATION_CLOSED = 'STATION_CLOSED',
-  MEDICAL_SECURITY = 'MEDICAL_SECURITY',
+  INFRASTRUCTURE_FAULT = 'INFRASTRUCTURE_FAULT',
+  FLOOD_WEATHER = 'FLOOD_WEATHER',
+  FIRE_HAZARD = 'FIRE_HAZARD',
+  PUBLIC_SECURITY = 'PUBLIC_SECURITY',
+  OTHERS = 'OTHERS',
+}
+
+export enum InfrastructureFaultSubType {
+  POWER_OUTAGE = 'POWER_OUTAGE',
+  SIGNAL_FAILURE = 'SIGNAL_FAILURE',
+  BROKEN_SWITCH = 'BROKEN_SWITCH',
+  TRACTION_POWER = 'TRACTION_POWER',
+  ROLLING_STOCK_BREAKDOWN = 'ROLLING_STOCK_BREAKDOWN',
 }
 
 export enum ReportStatus {
@@ -82,10 +90,10 @@ export enum ReportStatus {
 ### a. Time-to-Live (TTL) & Anti-Spam Windows
 | Category | Window / TTL | Idempotency / Anti-Spam Behavior |
 | :--- | :--- | :--- |
-| **`CROWD`** | 15 Minutes | If a user votes again within 15 minutes, their vote bucket is updated and the station counters are shifted (decrement old bucket, increment new bucket). Single vote per user. |
-| **`DELAY`** | 45 Minutes | Single report per user per line and destination direction within 45m. Duplicate reports return `200 OK` with `{ status: "ALREADY_REPORTED" }`. |
+| **`CROWD`** | 15 Minutes (rolling per vote) | If a user votes again within 15 minutes, their vote bucket is updated and the station counters shift. Each vote expires independently after 15m. |
+| **`DELAY`** | 45 Minutes (rolling per report) | Single report per user per line and destination within 45m. Duplicate reports return `200 OK` with `{ status: "ALREADY_REPORTED" }`. |
 | **`FACILITY`** | 7 Days (state expiry) / 2 Hours (per-user cooldown) | Single report per user per facility subcategory within 2h. Duplicate reports return `200 OK` with `{ status: "ALREADY_REPORTED" }`. Facility state stays active for 7 days from the last report unless cleared by 3 resolve votes. |
-| **`DISRUPTION`** | 2 Hours | Single report per user per emergency subcategory within 2h. Duplicate reports return `200 OK` with `{ status: "ALREADY_REPORTED" }`. |
+| **`DISRUPTION`** | 2 Hours (rolling per report) | Single report per user per disruption target within 2h. Duplicate reports return `200 OK` with `{ status: "ALREADY_REPORTED" }`. |
 
 ### b. Quorum Consensus
 - **Activation Quorum**:
@@ -136,7 +144,14 @@ export enum ReportStatus {
 - **`CROWD`**: Requires `stationId`, `category`, `subCategory` (`LOW` | `NORMAL` | `HIGH` | `VERY_HIGH`), `userLatitude`, `userLongitude`.
 - **`DELAY`**: Strictly requires `destinationStationId` and `lineName` (or `lineId`). Rejects `"ALL:ALL"` fallbacks. Validates destination against `Station.validDestinations` and line against `Station.lineNames`.
 - **`FACILITY`**: Requires facility `subCategory` (`ESCALATOR`, `LIFT`, `TAP_IN_OUT_GATE`, `TOILET`).
-- **`DISRUPTION`**: Requires disruption `subCategory`. Optional `isSkippedOrClosed: true` flags train bypasses.
+- **`DISRUPTION`**: Requires one of the 6 disruption `subCategory` values.
+  - **`subType`**: Required when `subCategory === 'INFRASTRUCTURE_FAULT'` (`POWER_OUTAGE`, `SIGNAL_FAILURE`, `BROKEN_SWITCH`, `TRACTION_POWER`, `ROLLING_STOCK_BREAKDOWN`). Stored under key `INFRASTRUCTURE_FAULT:<subType>`.
+  - **`destinationStationId`**: Required when `subType === 'ROLLING_STOCK_BREAKDOWN'` (`ONE_WAY`; auto-escalates to `BOTH` if opposite delays appear).
+  - **`lineName` / `lineId`**: Optional (validated and canonicalized against `station.lineNames` if sent).
+  - **`isStationClosed`** (alias: `isSkippedOrClosed`): Optional boolean — flips to `true` after 3 votes.
+  - **`isLineBlocked`**: Optional boolean (e.g. "Trains not passing" on `PUBLIC_SECURITY` / `OTHERS`) — flips to `true` after 3 votes.
+  - `directionScope` and `mergeScope` are **backend-only** (not accepted from clients).
+  - Global Feed shows a disruption only when `status === 'ACTIVE'` and (`isLineBlocked || isStationClosed`). Station-only faults like `POWER_OUTAGE` stay on the Station Page.
 
 #### Success Responses (`200 OK`)
 1. **Fresh Report**:
@@ -334,7 +349,8 @@ export enum ReportStatus {
 }
 ```
 *Note on `targetKey`*:
-- For `FACILITY` / `DISRUPTION`: Send the enum subCategory (e.g. `"ESCALATOR"`, `"FLOOD_WEATHER"`).
+- For `FACILITY`: Send the enum `subCategory` (e.g. `"ESCALATOR"`).
+- For `DISRUPTION`: Send the `subCategory` (e.g. `"FLOOD_WEATHER"`) or `"INFRASTRUCTURE_FAULT:<subType>"` (e.g. `"INFRASTRUCTURE_FAULT:POWER_OUTAGE"`).
 - For `DELAY`: Send the compound key `"{lineName}:{destinationStationId}"` (e.g. `"Bogor Line:cmw4tswml000nvpj4v0r3196m"`).
 
 #### Success Responses
@@ -373,23 +389,40 @@ export enum ReportStatus {
 ### D. Global Disruption Feed (Active Broadcasts)
 - **Method & Route**: `GET /report/feed/global`
 - **Auth**: None (Public)
-- **Logic**: Returns flattened alert cards for issues with `status === "ACTIVE"` and `expiresAt > now`. Does not dump raw report tickets.
+- **Logic**: Returns merged Event cards (`SINGLE_STATION`, `CORRIDOR_EVENT`, `MULTI_LINE_EVENT`, `MASSIVE_DELAY_EVENT`) for active, non-expired disruptions where `isLineBlocked || isStationClosed`, with contiguous downstream `DELAY` stations absorbed.
 
 #### Success Response Example
 ```json
 [
   {
-    "id": "cmw4tswkz0005vpj4cngldh1x-FLOOD_WEATHER",
-    "stationId": "cmw4tswkz0005vpj4cngldh1x",
-    "stationName": "Stasiun Gondangdia",
+    "id": "single_station-cmw4tswkz0005vpj4cngldh1x-flood_weather",
+    "type": "SINGLE_STATION",
+    "primarySubCategory": "FLOOD_WEATHER",
+    "title": "Banjir / Cuaca Ekstrem di Stasiun Gondangdia",
+    "headline": "Banjir / Cuaca Ekstrem di Stasiun Gondangdia",
     "category": "DISRUPTION",
     "subCategory": "FLOOD_WEATHER",
-    "headline": "Banjir / Cuaca Ekstrem di Stasiun Gondangdia",
-    "isSkippedOrClosed": true,
+    "operator": "KRL",
+    "stationId": "cmw4tswkz0005vpj4cngldh1x",
+    "stationName": "Stasiun Gondangdia",
+    "epicenterStationIds": ["cmw4tswkz0005vpj4cngldh1x"],
+    "epicenterStationNames": ["Stasiun Gondangdia"],
+    "affectedDownstreamStationIds": [],
+    "affectedDownstreamStationNames": [],
+    "affectedStationIds": ["cmw4tswkz0005vpj4cngldh1x"],
+    "affectedStationNames": ["Stasiun Gondangdia"],
+    "affectedLines": ["Bogor Line"],
+    "totalReports": 5,
     "reportCount": 5,
+    "isSkippedOrClosed": true,
+    "isStationClosed": true,
+    "isLineBlocked": true,
+    "directionScope": "BOTH",
+    "mergeScope": "STATION_WIDE",
+    "downstreamImpact": null,
+    "crowdImpact": null,
     "topNote": "Genangan air di area peron 1",
     "topNotes": ["Genangan air di area peron 1", "Kereta berjalan lambat"],
-    "affectedLineIds": ["Bogor Line"],
     "status": "ACTIVE",
     "startedAt": "2026-11-12T14:30:00.000Z",
     "expiresAt": "2026-11-12T16:30:00.000Z",

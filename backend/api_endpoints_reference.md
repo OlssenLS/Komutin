@@ -19,7 +19,7 @@ This document provides a clean, consolidated reference for all active endpoints 
 | **Stations** | `GET` | `/stations/:id` | Public | **Canonical Station Profile**: Metadata (`validDestinations`) + live status (`crowd`, `delays`, `facilities`, `disruptions`) |
 | **Stations** | `POST` | `/stations/:id/resolve` | JWT | **Symmetric Resolution**: Vote issue resolved ("Sudah Normal") with quorum threshold |
 | **Stations** | `GET` | `/stations/:id/reports` | Public | Station report history |
-| **Stations** | `POST` | `/stations` | JWT/Admin | Create new station (admin) |
+| **Stations** | `POST` | `/stations` | JWT (`ADMIN`) | Create new station (admin only) |
 | **Report** | `POST` | `/reports` (alias: `/report`) | JWT | **Atomic Write Engine**: Submit report with server-side 500m Haversine geofence, anti-spam TTL, quorum, & materialization |
 | **Report** | `GET` | `/report/feed/global` | Public | **Active Alerts Feed**: Global ticker banner of active emergencies, closures, and disruptions |
 | **Report** | `GET` | `/report` | Public | List reports with optional filters (`stationId`, `category`, `status`, pagination) |
@@ -116,8 +116,8 @@ Returns:
 - Complete station metadata (including `validDestinations` formatted with `lineName`, `destinationStationId`, and `destinationName`).
 - Materialized `crowd` breakdown and level (`LOW`, `NORMAL`, `HIGH`, `VERY_HIGH`).
 - Materialized `delays` keyed strictly by `${lineName}:${destinationStationId}`.
-- Materialized `facilities` keyed by subcategory (e.g. `ESCALATOR`, `ELEVATOR`).
-- Materialized `disruptions` keyed by emergency subcategory (e.g. `FLOOD_WEATHER`, `SIGNAL_POWER`).
+- Materialized `facilities` keyed by subcategory (e.g. `ESCALATOR`, `LIFT`).
+- Materialized `disruptions` keyed by subcategory (`TRACK_INCIDENT`, `FLOOD_WEATHER`, `FIRE_HAZARD`, `PUBLIC_SECURITY`, `OTHERS`) or `INFRASTRUCTURE_FAULT:<subType>` (e.g. `INFRASTRUCTURE_FAULT:POWER_OUTAGE`).
 
 ### C. Submit Live Report (`POST /reports` or `POST /report`)
 > Body requires **`userLatitude`** and **`userLongitude`** (not `userLat` / `userLng`). Server always re-validates distance to `stationId` via Haversine (`MAX_GEOFENCE_METERS = 500`).
@@ -147,11 +147,13 @@ Response (`200 OK`):
     "userId": "usr-123",
     "category": "DELAY",
     "subCategory": "MAJOR",
+    "subType": null,
     "note": "kereta tertahan",
     "stationId": "cmw4tswm2000hvpj4qpddhzcf",
     "lineId": "Bogor Line",
     "destinationStationId": "cmw4tswml000nvpj4v0r3196m",
     "isSkippedOrClosed": false,
+    "isLineBlocked": null,
     "isResolution": false,
     "userLatitude": -6.2099,
     "userLongitude": 106.8502,
@@ -199,11 +201,13 @@ For privacy, these public endpoints **do not** return `userId`, `userLatitude`, 
   "id": "cmw50ab...",
   "category": "DELAY",
   "subCategory": "MAJOR",
+  "subType": null,
   "note": "kereta tertahan",
   "stationId": "cmw4tswm2000hvpj4qpddhzcf",
   "lineId": "Bogor Line",
   "destinationStationId": "cmw4tswml000nvpj4v0r3196m",
   "isSkippedOrClosed": false,
+  "isLineBlocked": null,
   "isResolution": false,
   "status": "ACTIVE",
   "expiresAt": "2026-11-12T16:00:00.000Z",

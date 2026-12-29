@@ -1,9 +1,16 @@
 'use strict';
 
+// --- Brand Palette (synced with styles.css) ---
+const BRAND = {
+  blue: '#2660D7',
+  green: '#0F8E67',
+  red: '#D52C28',
+  amber: '#F59E0B',
+  ink: '#18181B',
+};
+
 // --- Inline Vector Icons (No Emojis) ---
 const ICONS = {
-  train:
-    '<svg class="preset-train-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 10h14M9 17l-2 4M15 17l2 4M9.5 13.5h.01M14.5 13.5h.01"/></svg>',
   bolt:
     '<svg class="impact-svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>',
   users:
@@ -32,16 +39,10 @@ let selectedReportTab = 'CROWD';
 let hoveredStation = null;
 let animFrameId = null;
 
-const PRESET_STATION_NAMES = [
-  'Stasiun Manggarai',
-  'Stasiun Bekasi Timur',
-  'Stasiun Jakarta Kota',
-  'Stasiun Sudirman',
-  'Stasiun Tanah Abang',
-  'Stasiun MRT Dukuh Atas BNI',
-  'Stasiun LRT Manggarai',
-  'Stasiun Tanjung Barat',
-];
+// Commute Route State
+let activeComputedRoute = null;
+let savedRoutes = [];
+let personalizedFeed = null;
 
 const BBOX = {
   minLon: 106.20,
@@ -60,14 +61,14 @@ const transform = {
 };
 
 const LINE_COLORS = {
-  'Bogor Line': '#DC2626',
-  'Bogor Line (Nambo)': '#DC2626',
+  'Bogor Line': BRAND.red,
+  'Bogor Line (Nambo)': BRAND.red,
   'Cikarang Line': '#0284C7',
   'Rangkasbitung Line': '#65A30D',
   'Tangerang Line': '#B45309',
   'Tanjung Priok Line': '#DB2777',
-  'North South Line': '#1D4ED8',
-  'Bekasi Line': '#059669',
+  'North South Line': '#CA2047',
+  'Bekasi Line': BRAND.green,
   'Cibubur Line': '#1E40AF',
   'Southern Line': '#EA580C',
   'Soekarno-Hatta Line': '#3730A3',
@@ -81,7 +82,7 @@ const worldWidth = () => 1800;
 const worldHeight = () => 1200;
 
 function getLineColor(lineName, fallbackColor) {
-  return LINE_COLORS[lineName] || fallbackColor || '#2563EB';
+  return LINE_COLORS[lineName] || fallbackColor || BRAND.blue;
 }
 
 function escapeHtml(value) {
@@ -165,6 +166,7 @@ function draw() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   drawTracks();
   drawHighlightedEventCorridors();
+  drawComputedRouteOverlay();
   drawStations();
 
   if (hoveredStation && !transform.isDragging) {
@@ -196,10 +198,14 @@ function drawTracks() {
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
-    // Subtle dark casing (1.1px per side)
+    if (activeComputedRoute) {
+      ctx.globalAlpha = 0.42;
+    }
+
+    // Subtle dark casing
     ctx.beginPath();
     points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-    ctx.strokeStyle = '#18181B';
+    ctx.strokeStyle = BRAND.ink;
     ctx.lineWidth = casingWidth;
     ctx.stroke();
 
@@ -232,7 +238,7 @@ function drawHighlightedEventCorridors() {
     if (affIds.size < 2) return;
 
     const isDelay = card.type === 'MASSIVE_DELAY_EVENT';
-    const color = isDelay ? '#F59E0B' : '#E14942';
+    const color = isDelay ? BRAND.amber : BRAND.red;
 
     ctx.save();
     ctx.lineJoin = 'round';
@@ -260,7 +266,7 @@ function drawHighlightedEventCorridors() {
 
     if (card.type === 'MULTI_LINE_EVENT') {
       const affStations = stations.filter((s) => affIds.has(s.id));
-      ctx.strokeStyle = '#18181B';
+      ctx.strokeStyle = BRAND.ink;
       ctx.setLineDash([5, 4]);
       ctx.lineWidth = 2;
       for (let i = 0; i < affStations.length; i++) {
@@ -285,9 +291,99 @@ function drawHighlightedEventCorridors() {
   });
 }
 
+function drawComputedRouteOverlay() {
+  if (!activeComputedRoute || !Array.isArray(activeComputedRoute.segments)) return;
+  const segs = activeComputedRoute.segments;
+  if (segs.length < 2) return;
+
+  const stationById = new Map(stations.map((s) => [s.id, s]));
+  const closedSet = new Set(activeComputedRoute.usedClosedStationIds || []);
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  for (let i = 1; i < segs.length; i++) {
+    const prevSeg = segs[i - 1];
+    const currSeg = segs[i];
+    const s1 = stationById.get(prevSeg.stationId);
+    const s2 = stationById.get(currSeg.stationId);
+    if (!s1 || !s2) continue;
+
+    const w1 = latLonToWorld(s1.latitude, s1.longitude);
+    const w2 = latLonToWorld(s2.latitude, s2.longitude);
+    const p1 = worldToScreen(w1.x, w1.y);
+    const p2 = worldToScreen(w2.x, w2.y);
+
+    if (currSeg.edgeType === 'TRANSFER_WALK') {
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = BRAND.ink;
+      ctx.lineWidth = 6.2;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = BRAND.green;
+      ctx.lineWidth = 3.8;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else {
+      const segColor = closedSet.has(currSeg.stationId) ? BRAND.red : BRAND.blue;
+      ctx.strokeStyle = BRAND.ink;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = segColor;
+      ctx.lineWidth = 4.4;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+    }
+  }
+
+  // Origin (O) & Destination (D) Pins
+  const originStation = stationById.get(activeComputedRoute.originStationId);
+  const destStation = stationById.get(activeComputedRoute.destinationStationId);
+  drawEndpointPin(originStation, BRAND.green, 'O');
+  drawEndpointPin(destStation, BRAND.blue, 'D');
+
+  ctx.restore();
+}
+
+function drawEndpointPin(station, fillColor, letter) {
+  if (!station) return;
+  const w = latLonToWorld(station.latitude, station.longitude);
+  const p = worldToScreen(w.x, w.y);
+
+  ctx.save();
+  ctx.fillStyle = fillColor;
+  ctx.strokeStyle = BRAND.ink;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 9.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(letter, p.x, p.y + 0.5);
+  ctx.restore();
+}
+
 function drawStations() {
   const disruptionIds = new Set();
   const delayIds = new Set();
+  const routeStationIds = new Set(activeComputedRoute?.computedStationIds || []);
 
   globalFeed.forEach((f) => {
     const ids = f.affectedStationIds?.length ? f.affectedStationIds : [f.stationId];
@@ -307,6 +403,11 @@ function drawStations() {
     const isDelay = !isDisrupted && delayIds.has(s.id);
     const isSelected = selectedStation?.id === s.id;
     const isHovered = hoveredStation?.id === s.id;
+    const isOnRoute = routeStationIds.has(s.id);
+    const isRouteEndpoint =
+      activeComputedRoute &&
+      (s.id === activeComputedRoute.originStationId ||
+        s.id === activeComputedRoute.destinationStationId);
 
     // Compact 7px-10px diameter circular nodes
     const radius = s.isTransitHub ? 4.8 : 3.7;
@@ -316,8 +417,8 @@ function drawStations() {
       ctx.save();
       ctx.beginPath();
       ctx.arc(p.x, p.y, pulseR, 0, Math.PI * 2);
-      ctx.fillStyle = isDisrupted ? 'rgba(225, 73, 66, 0.2)' : 'rgba(245, 158, 11, 0.24)';
-      ctx.strokeStyle = isDisrupted ? '#E14942' : '#F59E0B';
+      ctx.fillStyle = isDisrupted ? 'rgba(213, 44, 40, 0.2)' : 'rgba(245, 158, 11, 0.24)';
+      ctx.strokeStyle = isDisrupted ? BRAND.red : BRAND.amber;
       ctx.lineWidth = 2;
       ctx.fill();
       ctx.stroke();
@@ -326,7 +427,7 @@ function drawStations() {
 
     if (isSelected) {
       ctx.save();
-      ctx.strokeStyle = '#2563EB';
+      ctx.strokeStyle = BRAND.blue;
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
@@ -335,29 +436,35 @@ function drawStations() {
       ctx.restore();
     }
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-    ctx.fillStyle = isDisrupted
-      ? '#E14942'
-      : isDelay
-        ? '#F59E0B'
-        : isSelected
-          ? '#2563EB'
-          : s.isTransitHub
-            ? '#FFFBEB'
-            : '#FFFFFF';
-    ctx.strokeStyle = '#18181B';
-    ctx.lineWidth = 2;
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
+    if (!isRouteEndpoint) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, isOnRoute ? radius + 0.8 : radius, 0, Math.PI * 2);
+      ctx.fillStyle = isDisrupted
+        ? BRAND.red
+        : isDelay
+          ? BRAND.amber
+          : isSelected
+            ? BRAND.blue
+            : isOnRoute
+              ? '#DBEAFE'
+              : s.isTransitHub
+                ? '#FFFBEB'
+                : '#FFFFFF';
+      ctx.strokeStyle = BRAND.ink;
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
 
     const showLabel =
       isSelected ||
       isHovered ||
       isDisrupted ||
       isDelay ||
+      isRouteEndpoint ||
+      (isOnRoute && transform.scale > 0.85) ||
       (s.isTransitHub && transform.scale > 0.72) ||
       transform.scale > 1.3;
 
@@ -366,8 +473,9 @@ function drawStations() {
       const fontSize = Math.max(9.5, Math.min(11, 10 * Math.pow(transform.scale, 0.15)));
       ctx.save();
       ctx.font = `800 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
-      const placeLeft = idx % 2 === 1 && !isSelected;
-      const textX = placeLeft ? p.x - radius - 7 : p.x + radius + 7;
+      const placeLeft = idx % 2 === 1 && !isSelected && !isRouteEndpoint;
+      const offset = isRouteEndpoint ? 14 : radius + 7;
+      const textX = placeLeft ? p.x - offset : p.x + offset;
       ctx.textAlign = placeLeft ? 'right' : 'left';
       ctx.textBaseline = 'middle';
 
@@ -378,15 +486,24 @@ function drawStations() {
       const bgX = placeLeft ? textX - wText - padX : textX - padX;
       const bgY = p.y - bgH / 2;
 
-      ctx.fillStyle = isSelected ? '#2563EB' : isDisrupted ? '#E14942' : '#FFFFFF';
-      ctx.strokeStyle = '#18181B';
+      ctx.fillStyle = isSelected
+        ? BRAND.blue
+        : isDisrupted
+          ? BRAND.red
+          : isRouteEndpoint && s.id === activeComputedRoute.originStationId
+            ? BRAND.green
+            : isRouteEndpoint
+              ? BRAND.blue
+              : '#FFFFFF';
+      ctx.strokeStyle = BRAND.ink;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.roundRect(bgX, bgY, bgW, bgH, 5);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = isSelected || isDisrupted ? '#FFFFFF' : '#18181B';
+      ctx.fillStyle =
+        isSelected || isDisrupted || isRouteEndpoint ? '#FFFFFF' : BRAND.ink;
       ctx.fillText(label, textX, p.y + 0.5);
       ctx.restore();
     }
@@ -410,13 +527,13 @@ function drawTooltip(s) {
   const by = p.y - 56;
 
   // Hard offset shadow
-  ctx.fillStyle = '#18181B';
+  ctx.fillStyle = BRAND.ink;
   ctx.beginPath();
   ctx.roundRect(bx + 3, by + 3, boxW, boxH, 9);
   ctx.fill();
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.strokeStyle = '#18181B';
+  ctx.strokeStyle = BRAND.ink;
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.roundRect(bx, by, boxW, boxH, 9);
@@ -424,7 +541,7 @@ function drawTooltip(s) {
   ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#18181B';
+  ctx.fillStyle = BRAND.ink;
   ctx.font = '800 11.5px "Plus Jakarta Sans", sans-serif';
   ctx.fillText(title, p.x, by + 17);
   ctx.fillStyle = '#52525B';
@@ -513,7 +630,7 @@ canvasContainer.addEventListener('click', (e) => {
 
   if (clicked) {
     selectStation(clicked);
-    switchRightPane('inspector');
+    switchLeftPane('inspector');
   }
 });
 
@@ -578,60 +695,13 @@ function focusStationsOnMap(targetStations) {
   const spanY = Math.max(100, maxY - minY);
   const fitX = (canvas.width * 0.65) / spanX;
   const fitY = (canvas.height * 0.65) / spanY;
-  transform.scale = Math.min(2.0, Math.max(0.7, Math.min(fitX, fitY)));
+  transform.scale = Math.min(2.0, Math.max(0.65, Math.min(fitX, fitY)));
   transform.offsetX = canvas.width / 2 - ((minX + maxX) / 2) * transform.scale;
   transform.offsetY = canvas.height / 2 - ((minY + maxY) / 2) * transform.scale;
   draw();
 }
 
-// --- Preset Station Grid & Search ---
-function renderPresetGrid() {
-  const grid = document.getElementById('station-preset-grid');
-  if (!grid) return;
-
-  const picked = [];
-  PRESET_STATION_NAMES.forEach((name) => {
-    const found = stations.find((s) => s.name === name);
-    if (found) picked.push(found);
-  });
-
-  if (!picked.length) {
-    stations.slice(0, 8).forEach((s) => picked.push(s));
-  }
-
-  grid.innerHTML = picked
-    .map((s) => {
-      const lines = s.lineNames?.length ? s.lineNames : ['Bogor Line'];
-      const strip = lines
-        .slice(0, 3)
-        .map(
-          (l) =>
-            `<span class="preset-strip-seg" style="background:${getLineColor(l)}"></span>`
-        )
-        .join('');
-      const selectedClass = selectedStation?.id === s.id ? 'selected' : '';
-      return `
-        <button type="button" class="preset-pill ${selectedClass}" data-station-id="${escapeHtml(s.id)}">
-          <span class="preset-strip" aria-hidden="true">${strip}</span>
-          ${ICONS.train}
-          <span class="preset-name">${escapeHtml(cleanStationLabel(s.name))}</span>
-        </button>
-      `;
-    })
-    .join('');
-
-  grid.querySelectorAll('.preset-pill').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const s = stations.find((item) => item.id === btn.dataset.stationId);
-      if (s) {
-        selectStation(s);
-        focusStationsOnMap([s]);
-        switchRightPane('inspector');
-      }
-    });
-  });
-}
-
+// --- Search Stations (Top-Left) ---
 function renderSearchResults(query) {
   const box = document.getElementById('search-results');
   const q = query.trim().toLowerCase();
@@ -670,7 +740,7 @@ function renderSearchResults(query) {
       if (s) {
         selectStation(s);
         focusStationsOnMap([s]);
-        switchRightPane('inspector');
+        switchLeftPane('inspector');
       }
     });
   });
@@ -710,7 +780,6 @@ function getDestinationOptions(station) {
 
 async function selectStation(station) {
   selectedStation = station;
-  renderPresetGrid();
   draw();
 
   document.getElementById('inspector-station-id').textContent = station.id;
@@ -792,7 +861,7 @@ async function selectStation(station) {
         </select>
         <label class="field-label" for="form-crowd-note">Note (Optional)</label>
         <input type="text" id="form-crowd-note" class="nb-input" maxlength="120" placeholder="Add brief context..." />
-        <button type="button" class="btn btn-cobalt btn-full" id="btn-submit-crowd">Submit Crowd Vote</button>
+        <button type="button" class="btn btn-blue btn-full" id="btn-submit-crowd">Submit Crowd Vote</button>
       </div>
 
       <div id="pane-rep-delay" class="${selectedReportTab === 'DELAY' ? '' : 'is-hidden'}">
@@ -812,7 +881,7 @@ async function selectStation(station) {
         </select>
         <label class="field-label" for="form-delay-note">Note (Optional)</label>
         <input type="text" id="form-delay-note" class="nb-input" maxlength="120" placeholder="Add brief context..." />
-        <button type="button" class="btn btn-cobalt btn-full" id="btn-submit-delay">Submit Delay Report</button>
+        <button type="button" class="btn btn-blue btn-full" id="btn-submit-delay">Submit Delay Report</button>
       </div>
 
       <div id="pane-rep-facility" class="${selectedReportTab === 'FACILITY' ? '' : 'is-hidden'}">
@@ -825,7 +894,7 @@ async function selectStation(station) {
         </select>
         <label class="field-label" for="form-facility-note">Note (Optional)</label>
         <input type="text" id="form-facility-note" class="nb-input" maxlength="120" placeholder="Add brief context..." />
-        <button type="button" class="btn btn-cobalt btn-full" id="btn-submit-facility">Submit Facility Report</button>
+        <button type="button" class="btn btn-blue btn-full" id="btn-submit-facility">Submit Facility Report</button>
       </div>
 
       <div id="pane-rep-disruption" class="${selectedReportTab === 'DISRUPTION' ? '' : 'is-hidden'}">
@@ -874,7 +943,7 @@ async function selectStation(station) {
 
         <label class="field-label" for="form-disruption-note">Note (Optional)</label>
         <input type="text" id="form-disruption-note" class="nb-input" maxlength="120" placeholder="Add brief context..." />
-        <button type="button" class="btn btn-coral btn-full" id="btn-submit-disruption">Submit Disruption Report</button>
+        <button type="button" class="btn btn-red btn-full" id="btn-submit-disruption">Submit Disruption Report</button>
       </div>
     </section>
   `;
@@ -1195,7 +1264,7 @@ async function fetchStationLiveStatus(stationId) {
                   <span class="mono" style="font-size:10px;color:#52525B;">${f.reportCount || 0} reports / ${f.resolvedCount || 0}/3 resolved${f.expiresAt ? ' / exp ' + escapeHtml(new Date(f.expiresAt).toLocaleDateString()) : ''}</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
-                  <span class="badge ${isBroken ? 'badge-coral' : 'badge-emerald'}">${escapeHtml(f.status)}</span>
+                  <span class="badge ${isBroken ? 'badge-red' : 'badge-emerald'}">${escapeHtml(f.status)}</span>
                   <button type="button" class="btn btn-white btn-sm" data-resolve-cat="FACILITY" data-resolve-key="${escapeHtml(fKey)}">Resolve</button>
                 </div>
               </div>
@@ -1220,7 +1289,7 @@ async function fetchStationLiveStatus(stationId) {
                     <div class="sub-item sub-item-alert">
                       <div class="sub-item-row">
                         <b>${escapeHtml(title)}</b>
-                        <span class="badge ${d.status === 'ACTIVE' ? 'badge-coral' : 'badge-amber'} mono">${escapeHtml(d.status)} (${d.reportCount || 0}/3)</span>
+                        <span class="badge ${d.status === 'ACTIVE' ? 'badge-red' : 'badge-amber'} mono">${escapeHtml(d.status)} (${d.reportCount || 0}/3)</span>
                       </div>
                       <div class="meta-chips">
                         ${d.directionScope ? `<span class="meta-chip">dir: ${escapeHtml(d.directionScope)}</span>` : ''}
@@ -1264,6 +1333,83 @@ async function fetchGlobalFeed() {
   }
 }
 
+function renderAlertCardHtml(f, matchedRouteLabels) {
+  const isDelay = f.type === 'MASSIVE_DELAY_EVENT';
+  const typeLabel =
+    f.type === 'CORRIDOR_EVENT'
+      ? 'CORRIDOR'
+      : f.type === 'MULTI_LINE_EVENT'
+        ? 'MULTI-LINE'
+        : f.type === 'MASSIVE_DELAY_EVENT'
+          ? 'MAJOR DELAY'
+          : 'STATION';
+  const upvotes = f.votes?.upvotes ?? f.totalReports ?? f.reportCount ?? 0;
+  const downvotes = f.votes?.downvotes ?? 0;
+  const netScore = f.votes?.netScore ?? upvotes - downvotes;
+  const closed = Boolean(f.isStationClosed ?? f.isSkippedOrClosed);
+  const linesLabel = (f.affectedLines || []).join(', ') || 'All Lines';
+  const routeTagsHtml =
+    Array.isArray(matchedRouteLabels) && matchedRouteLabels.length
+      ? `<div class="matched-routes-row">${matchedRouteLabels.map((lbl) => `<span class="badge badge-blue">${escapeHtml(lbl)}</span>`).join('')}</div>`
+      : '';
+
+  return `
+    <article class="alert-card ${isDelay ? 'alert-delay' : 'alert-disruption'}" data-card-id="${escapeHtml(f.id)}">
+      <div class="alert-header">
+        <div class="alert-badges">
+          <span class="badge ${isDelay ? 'badge-amber' : 'badge-red'}">${typeLabel}</span>
+          <span class="badge badge-white">${escapeHtml(f.primarySubCategory || f.subCategory)}</span>
+          ${f.operator ? `<span class="badge badge-cream mono">${escapeHtml(f.operator)}</span>` : ''}
+          ${closed ? '<span class="badge badge-red">CLOSED</span>' : ''}
+        </div>
+        <span class="vote-pill" title="Net score: ${netScore}">
+          <span class="vote-group vote-up">${ICONS.arrowUp} ${upvotes}</span>
+          <span class="vote-group vote-down">${ICONS.arrowDown} ${downvotes}</span>
+        </span>
+      </div>
+
+      <h3 class="alert-title">${escapeHtml(f.title || f.headline)}</h3>
+      ${routeTagsHtml}
+
+      <div class="meta-chips">
+        ${f.directionScope ? `<span class="meta-chip">${escapeHtml(f.directionScope)}</span>` : ''}
+        ${f.mergeScope ? `<span class="meta-chip">${escapeHtml(f.mergeScope)}</span>` : ''}
+        ${f.isLineBlocked ? '<span class="meta-chip meta-chip-warn">LINE BLOCKED</span>' : ''}
+      </div>
+
+      ${
+        f.epicenterStationNames?.length
+          ? `<div class="note-quote"><strong>Epicenter:</strong> ${escapeHtml(f.epicenterStationNames.join(', '))}</div>`
+          : ''
+      }
+      ${f.downstreamImpact ? `<div class="alert-impact impact-downstream">${ICONS.bolt}<span>${escapeHtml(f.downstreamImpact)}</span></div>` : ''}
+      ${f.crowdImpact ? `<div class="alert-impact impact-crowd">${ICONS.users}<span>${escapeHtml(f.crowdImpact)}</span></div>` : ''}
+      ${f.topNotes?.[0] ? `<div class="note-quote">"${escapeHtml(f.topNotes[0])}"</div>` : ''}
+
+      <div class="alert-footer">
+        <span>${escapeHtml(linesLabel)}</span>
+        <span class="mono">${escapeHtml(new Date(f.updatedAt).toLocaleTimeString())}</span>
+      </div>
+    </article>
+  `;
+}
+
+function bindAlertCardClicks(container, feedItems) {
+  container.querySelectorAll('.alert-card').forEach((cardEl) => {
+    cardEl.addEventListener('click', () => {
+      const card = feedItems.find((item) => item.id === cardEl.dataset.cardId);
+      if (!card) return;
+      const ids = card.affectedStationIds?.length ? card.affectedStationIds : [card.stationId];
+      const matched = stations.filter((s) => ids.includes(s.id));
+      if (matched.length) {
+        selectStation(matched[0]);
+        focusStationsOnMap(matched);
+        switchLeftPane('inspector');
+      }
+    });
+  });
+}
+
 function renderGlobalFeed() {
   const list = document.getElementById('feed-card-list');
   const badge = document.getElementById('feed-count-badge');
@@ -1294,92 +1440,500 @@ function renderGlobalFeed() {
     return;
   }
 
-  list.innerHTML = globalFeed
-    .map((f) => {
-      const isDelay = f.type === 'MASSIVE_DELAY_EVENT';
-      const typeLabel =
-        f.type === 'CORRIDOR_EVENT'
-          ? 'CORRIDOR'
-          : f.type === 'MULTI_LINE_EVENT'
-            ? 'MULTI-LINE'
-            : f.type === 'MASSIVE_DELAY_EVENT'
-              ? 'MAJOR DELAY'
-              : 'STATION';
-      const upvotes = f.votes?.upvotes ?? f.totalReports ?? f.reportCount ?? 0;
-      const downvotes = f.votes?.downvotes ?? 0;
-      const netScore = f.votes?.netScore ?? upvotes - downvotes;
-      const closed = Boolean(f.isStationClosed ?? f.isSkippedOrClosed);
-      const linesLabel = (f.affectedLines || []).join(', ') || 'All Lines';
+  list.innerHTML = globalFeed.map((f) => renderAlertCardHtml(f)).join('');
+  bindAlertCardClicks(list, globalFeed);
+
+  startAnimationLoopIfNeeded();
+  draw();
+}
+
+// --- Commute Route (Right Column) ---
+function populateRouteSelects() {
+  const originSelect = document.getElementById('route-origin-select');
+  const destSelect = document.getElementById('route-dest-select');
+  if (!originSelect || !destSelect) return;
+
+  const sorted = [...stations].sort((a, b) => a.name.localeCompare(b.name));
+  const optionsHtml = sorted
+    .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`)
+    .join('');
+
+  const prevOrigin = originSelect.value;
+  const prevDest = destSelect.value;
+
+  originSelect.innerHTML = optionsHtml;
+  destSelect.innerHTML = optionsHtml;
+
+  const defaultOrigin =
+    stations.find((s) => s.name === 'Stasiun Bekasi Timur') ||
+    stations.find((s) => s.name === 'Stasiun Manggarai') ||
+    sorted[0];
+  const defaultDest =
+    stations.find((s) => s.name === 'Stasiun MRT Dukuh Atas BNI') ||
+    stations.find((s) => s.name === 'Stasiun Tanah Abang') ||
+    sorted[1] ||
+    sorted[0];
+
+  originSelect.value =
+    prevOrigin && stations.some((s) => s.id === prevOrigin)
+      ? prevOrigin
+      : defaultOrigin?.id || '';
+  destSelect.value =
+    prevDest && stations.some((s) => s.id === prevDest)
+      ? prevDest
+      : defaultDest?.id || '';
+}
+
+async function computeRoute(originId, destId, options = { focus: true, silent: false }) {
+  if (!originId || !destId) {
+    if (!options.silent) showToast('Select both origin and destination stations.');
+    return null;
+  }
+
+  const params = new URLSearchParams({
+    originStationId: originId,
+    destinationStationId: destId,
+  });
+
+  try {
+    const res = await fetch(`/routes/compute?${params.toString()}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'Failed to compute route');
+
+    activeComputedRoute = data;
+    renderComputedRoute(data);
+
+    if (options.focus) {
+      const idSet = new Set(data.computedStationIds || []);
+      const routeStations = stations.filter((s) => idSet.has(s.id));
+      focusStationsOnMap(routeStations);
+    } else {
+      draw();
+    }
+
+    if (!options.silent) {
+      showToast(`Route computed: ${data.estimatedMinutes} min, ${data.transferCount} transfer(s).`);
+    }
+    return data;
+  } catch (err) {
+    if (!options.silent) {
+      showToast(`Route error: ${err.message}`);
+    }
+    const container = document.getElementById('route-result-container');
+    if (container && !options.silent) {
+      container.innerHTML = `<div class="form-error">${escapeHtml(err.message)}</div>`;
+    }
+    return null;
+  }
+}
+
+function renderComputedRoute(route) {
+  const container = document.getElementById('route-result-container');
+  if (!container) return;
+
+  if (!route) {
+    container.innerHTML = `
+      <div class="nb-card empty-state-card">
+        <div class="empty-title">No Route Computed</div>
+        <p class="empty-copy">Pick an origin and destination station, then click Compute Route to inspect hops, transfers, and live disruption detours.</p>
+      </div>
+    `;
+    return;
+  }
+
+  const segs = route.segments || [];
+  const stops = Math.max(0, segs.length - 1);
+  const closedSet = new Set(route.usedClosedStationIds || []);
+  const blockedSet = new Set(route.usedBlockedStationIds || []);
+  const lineBadges = (route.computedLineIds || [])
+    .map(
+      (line) => `
+      <span class="line-tag">
+        <span class="line-tag-dot" style="background:${getLineColor(line)}"></span>
+        ${escapeHtml(line)}
+      </span>
+    `
+    )
+    .join('');
+
+  const warningsHtml = [
+    closedSet.size
+      ? `<div class="route-warning-box">Warning: No alternate detour found — path crosses closed station(s).</div>`
+      : '',
+    !closedSet.size && blockedSet.size
+      ? `<div class="route-warning-box is-warn">Caution: Path passes through active line-blocked station(s).</div>`
+      : '',
+  ].join('');
+
+  const timelineHtml = segs
+    .map((seg, idx) => {
+      const isStart = idx === 0;
+      const isEnd = idx === segs.length - 1;
+      const isWalk = seg.edgeType === 'TRANSFER_WALK';
+      const isClosed = closedSet.has(seg.stationId);
+      const isBlocked = blockedSet.has(seg.stationId);
+      const nextSeg = segs[idx + 1];
+      const connectorColor = nextSeg
+        ? nextSeg.edgeType === 'TRANSFER_WALK'
+          ? BRAND.green
+          : getLineColor(nextSeg.lineName, BRAND.blue)
+        : BRAND.ink;
+
+      const dotClass = isClosed
+        ? 'is-closed'
+        : isStart
+          ? 'is-start'
+          : isEnd
+            ? 'is-end'
+            : isWalk
+              ? 'is-walk'
+              : '';
+
+      let meta = '';
+      if (isStart) {
+        meta = 'Origin';
+      } else if (isWalk) {
+        meta = `Transfer walk${seg.distanceMeters ? ` (${Math.round(seg.distanceMeters)}m)` : ''}`;
+      } else {
+        meta = seg.lineName || 'Rail';
+      }
+      if (isClosed) meta += ' · CLOSED';
+      else if (isBlocked) meta += ' · BLOCKED';
 
       return `
-        <article class="alert-card ${isDelay ? 'alert-delay' : 'alert-disruption'}" data-card-id="${escapeHtml(f.id)}">
-          <div class="alert-header">
-            <div class="alert-badges">
-              <span class="badge ${isDelay ? 'badge-amber' : 'badge-coral'}">${typeLabel}</span>
-              <span class="badge badge-white">${escapeHtml(f.primarySubCategory || f.subCategory)}</span>
-              ${f.operator ? `<span class="badge badge-cream mono">${escapeHtml(f.operator)}</span>` : ''}
-              ${closed ? '<span class="badge badge-coral">CLOSED</span>' : ''}
-            </div>
-            <span class="vote-pill" title="Net score: ${netScore}">
-              <span class="vote-group vote-up">${ICONS.arrowUp} ${upvotes}</span>
-              <span class="vote-group vote-down">${ICONS.arrowDown} ${downvotes}</span>
-            </span>
+        <div class="route-step ${isWalk ? 'is-walk' : ''}" style="--step-color:${connectorColor}" data-route-station-id="${escapeHtml(seg.stationId)}">
+          <span class="route-step-dot ${dotClass}" aria-hidden="true"></span>
+          <div class="route-step-body">
+            <div class="route-step-name">${escapeHtml(seg.stationName)}</div>
+            <div class="route-step-meta">${escapeHtml(meta)}</div>
           </div>
+          <div class="route-step-min">${isStart ? '0m' : `+${seg.minutes}m`}</div>
+        </div>
+      `;
+    })
+    .join('');
 
-          <h3 class="alert-title">${escapeHtml(f.title || f.headline)}</h3>
+  container.innerHTML = `
+    <section class="nb-card">
+      <div class="card-header-row compact-row">
+        <h3 class="card-title">Active Route</h3>
+        <span class="badge ${closedSet.size ? 'badge-red' : blockedSet.size ? 'badge-amber' : 'badge-green'} mono">
+          ${closedSet.size ? 'Closed Hit' : blockedSet.size ? 'Blocked Hit' : 'Optimal'}
+        </span>
+      </div>
 
+      <div class="route-kpi-grid">
+        <div class="route-kpi">
+          <span class="route-kpi-val">${route.estimatedMinutes}m</span>
+          <span class="route-kpi-lbl">Est. Time</span>
+        </div>
+        <div class="route-kpi">
+          <span class="route-kpi-val">${route.transferCount}</span>
+          <span class="route-kpi-lbl">Transfers</span>
+        </div>
+        <div class="route-kpi">
+          <span class="route-kpi-val">${stops}</span>
+          <span class="route-kpi-lbl">Steps</span>
+        </div>
+      </div>
+
+      ${warningsHtml}
+      ${lineBadges ? `<div class="tag-row">${lineBadges}</div>` : ''}
+      <div class="route-timeline">${timelineHtml}</div>
+    </section>
+  `;
+
+  container.querySelectorAll('[data-route-station-id]').forEach((el) => {
+    el.style.cursor = 'pointer';
+    el.addEventListener('click', () => {
+      const s = stations.find((item) => item.id === el.dataset.routeStationId);
+      if (s) {
+        selectStation(s);
+        focusStationsOnMap([s]);
+        switchLeftPane('inspector');
+      }
+    });
+  });
+}
+
+async function saveCurrentRoute() {
+  if (!activeToken) {
+    showToast('Authentication token is not loaded yet.');
+    return;
+  }
+  const originStationId = document.getElementById('route-origin-select').value;
+  const destinationStationId = document.getElementById('route-dest-select').value;
+  const labelInput = document.getElementById('route-save-label');
+  const label = labelInput.value.trim() || undefined;
+
+  if (!originStationId || !destinationStationId) {
+    showToast('Select origin and destination stations first.');
+    return;
+  }
+  if (originStationId === destinationStationId) {
+    showToast('Origin and destination must be different stations.');
+    return;
+  }
+
+  try {
+    const res = await fetch('/routes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: JSON.stringify({
+        originStationId,
+        destinationStationId,
+        label,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'Failed to save route');
+
+    labelInput.value = '';
+    showToast(`Saved route "${data.label || data.destinationStation?.name || 'Commute'}".`);
+    await Promise.all([fetchSavedRoutes(), fetchPersonalizedFeed()]);
+    switchRouteTab('saved');
+  } catch (err) {
+    showToast(`Save error: ${err.message}`);
+  }
+}
+
+async function fetchSavedRoutes() {
+  if (!activeToken) return;
+  try {
+    const res = await fetch('/routes', {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    if (!res.ok) throw new Error('Failed to load saved routes');
+    savedRoutes = await res.json();
+    renderSavedRoutes();
+  } catch (err) {
+    console.error('Saved routes error:', err);
+  }
+}
+
+function renderSavedRoutes() {
+  const badge = document.getElementById('saved-routes-badge');
+  const list = document.getElementById('saved-routes-list');
+  if (!badge || !list) return;
+
+  badge.textContent = String(savedRoutes.length);
+
+  if (!savedRoutes.length) {
+    list.innerHTML = `
+      <div class="nb-card empty-state-card">
+        <div class="empty-title">No Saved Routes</div>
+        <p class="empty-copy">Save a route from Planner as ${escapeHtml(activeUser.name)} to check personalized alerts and preview it with one click.</p>
+      </div>
+    `;
+    return;
+  }
+
+  list.innerHTML = savedRoutes
+    .map((r) => {
+      const originName = r.originStation?.name || r.originStationId;
+      const destName = r.destinationStation?.name || r.destinationStationId;
+      const title = r.label || `${cleanStationLabel(originName)} to ${cleanStationLabel(destName)}`;
+      const lineTags = (r.computedLineIds || [])
+        .map(
+          (l) => `
+          <span class="line-tag">
+            <span class="line-tag-dot" style="background:${getLineColor(l)}"></span>
+            ${escapeHtml(l)}
+          </span>
+        `
+        )
+        .join('');
+
+      return `
+        <article class="nb-card saved-route-card">
+          <div class="card-header-row compact-row">
+            <h3 class="saved-route-title">${escapeHtml(title)}</h3>
+            <span class="badge badge-cream mono">${r.estimatedMinutes}m</span>
+          </div>
+          <div class="saved-route-path">${escapeHtml(originName)} &rarr; ${escapeHtml(destName)}</div>
+          <div class="tag-row">${lineTags}</div>
           <div class="meta-chips">
-            ${f.directionScope ? `<span class="meta-chip">${escapeHtml(f.directionScope)}</span>` : ''}
-            ${f.mergeScope ? `<span class="meta-chip">${escapeHtml(f.mergeScope)}</span>` : ''}
-            ${f.isLineBlocked ? '<span class="meta-chip meta-chip-warn">LINE BLOCKED</span>' : ''}
+            <span class="meta-chip">${(r.computedStationIds || []).length} stations</span>
           </div>
-
-          ${
-            f.epicenterStationNames?.length
-              ? `<div class="note-quote"><strong>Epicenter:</strong> ${escapeHtml(f.epicenterStationNames.join(', '))}</div>`
-              : ''
-          }
-          ${f.downstreamImpact ? `<div class="alert-impact impact-downstream">${ICONS.bolt}<span>${escapeHtml(f.downstreamImpact)}</span></div>` : ''}
-          ${f.crowdImpact ? `<div class="alert-impact impact-crowd">${ICONS.users}<span>${escapeHtml(f.crowdImpact)}</span></div>` : ''}
-          ${f.topNotes?.[0] ? `<div class="note-quote">"${escapeHtml(f.topNotes[0])}"</div>` : ''}
-
-          <div class="alert-footer">
-            <span>${escapeHtml(linesLabel)}</span>
-            <span class="mono">${escapeHtml(new Date(f.updatedAt).toLocaleTimeString())}</span>
+          <div class="saved-route-actions">
+            <button type="button" class="btn btn-blue btn-sm" data-preview-origin="${escapeHtml(r.originStationId)}" data-preview-dest="${escapeHtml(r.destinationStationId)}">Preview Live</button>
+            <button type="button" class="btn btn-danger-outline btn-sm" data-delete-route="${escapeHtml(r.id)}">Delete</button>
           </div>
         </article>
       `;
     })
     .join('');
 
-  list.querySelectorAll('.alert-card').forEach((cardEl) => {
-    cardEl.addEventListener('click', () => {
-      const card = globalFeed.find((item) => item.id === cardEl.dataset.cardId);
-      if (!card) return;
-      const ids = card.affectedStationIds?.length ? card.affectedStationIds : [card.stationId];
-      const matched = stations.filter((s) => ids.includes(s.id));
-      if (matched.length) {
-        selectStation(matched[0]);
-        focusStationsOnMap(matched);
-      }
+  list.querySelectorAll('[data-preview-origin]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const originId = btn.dataset.previewOrigin;
+      const destId = btn.dataset.previewDest;
+      document.getElementById('route-origin-select').value = originId;
+      document.getElementById('route-dest-select').value = destId;
+      switchRouteTab('planner');
+      computeRoute(originId, destId);
     });
   });
 
-  startAnimationLoopIfNeeded();
-  draw();
+  list.querySelectorAll('[data-delete-route]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await deleteSavedRoute(btn.dataset.deleteRoute);
+    });
+  });
 }
 
-// --- Navigation & Right Tabs ---
-function switchRightPane(tab) {
+async function deleteSavedRoute(routeId) {
+  if (!activeToken) return;
+  try {
+    const res = await fetch(`/routes/${encodeURIComponent(routeId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || 'Failed to delete route');
+
+    showToast('Saved route deleted.');
+    await Promise.all([fetchSavedRoutes(), fetchPersonalizedFeed()]);
+  } catch (err) {
+    showToast(`Delete error: ${err.message}`);
+  }
+}
+
+async function fetchPersonalizedFeed() {
+  if (!activeToken) return;
+  try {
+    const res = await fetch('/routes/feed/personalized', {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    if (!res.ok) throw new Error('Failed to load personalized feed');
+    personalizedFeed = await res.json();
+    renderPersonalizedFeed();
+  } catch (err) {
+    console.error('Personalized feed error:', err);
+  }
+}
+
+function renderPersonalizedFeed() {
+  const badge = document.getElementById('personalized-alerts-badge');
+  const container = document.getElementById('personalized-feed-list');
+  if (!badge || !container) return;
+
+  const alerts = personalizedFeed?.matchedAlerts || [];
+  const totalRoutes = personalizedFeed?.totalRoutes || 0;
+  badge.textContent = String(alerts.length);
+
+  if (!totalRoutes) {
+    container.innerHTML = `
+      <div class="nb-card empty-state-card">
+        <div class="empty-title">No Saved Routes Yet</div>
+        <p class="empty-copy">Save a route in Planner to filter active disruptions impacting your commute.</p>
+      </div>
+    `;
+    return;
+  }
+
+  const summaryHtml = `
+    <div class="nb-card personalized-summary-card">
+      <div>
+        <div class="card-title">Corridor Match</div>
+        <div class="empty-hint">${totalRoutes} saved route(s) monitored</div>
+      </div>
+      <span class="badge ${alerts.length ? 'badge-red' : 'badge-green'} mono">${alerts.length} alert(s)</span>
+    </div>
+  `;
+
+  if (!alerts.length) {
+    container.innerHTML = `
+      ${summaryHtml}
+      <div class="nb-card empty-state-card">
+        <div class="empty-title">Clear Commute</div>
+        <p class="empty-copy">None of the active disruptions overlap your saved routes right now.</p>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = `${summaryHtml}${alerts.map((a) => renderAlertCardHtml(a, a.matchedRouteLabels)).join('')}`;
+  bindAlertCardClicks(container, alerts);
+}
+
+// Commute Route controls
+document.getElementById('btn-origin-from-selected').addEventListener('click', () => {
+  if (!selectedStation) {
+    showToast('Select a station on the map or search first.');
+    return;
+  }
+  document.getElementById('route-origin-select').value = selectedStation.id;
+  showToast(`Origin set to ${selectedStation.name}.`);
+});
+
+document.getElementById('btn-dest-from-selected').addEventListener('click', () => {
+  if (!selectedStation) {
+    showToast('Select a station on the map or search first.');
+    return;
+  }
+  document.getElementById('route-dest-select').value = selectedStation.id;
+  showToast(`Destination set to ${selectedStation.name}.`);
+});
+
+document.getElementById('btn-route-swap').addEventListener('click', () => {
+  const originSelect = document.getElementById('route-origin-select');
+  const destSelect = document.getElementById('route-dest-select');
+  const tmp = originSelect.value;
+  originSelect.value = destSelect.value;
+  destSelect.value = tmp;
+});
+
+document.getElementById('btn-compute-route').addEventListener('click', () => {
+  const originId = document.getElementById('route-origin-select').value;
+  const destId = document.getElementById('route-dest-select').value;
+  computeRoute(originId, destId);
+});
+
+document.getElementById('btn-save-route').addEventListener('click', saveCurrentRoute);
+
+document.getElementById('btn-clear-route').addEventListener('click', () => {
+  activeComputedRoute = null;
+  renderComputedRoute(null);
+  draw();
+  showToast('Route highlight cleared.');
+});
+
+// --- Navigation & Column Tabs ---
+function switchLeftPane(tab) {
   const isInspector = tab === 'inspector';
-  document.getElementById('btn-right-inspector').classList.toggle('active', isInspector);
-  document.getElementById('btn-right-feed').classList.toggle('active', !isInspector);
+  document.getElementById('btn-left-inspector').classList.toggle('active', isInspector);
+  document.getElementById('btn-left-feed').classList.toggle('active', !isInspector);
   document.getElementById('pane-inspector').classList.toggle('is-hidden', !isInspector);
   document.getElementById('pane-feed').classList.toggle('is-hidden', isInspector);
 }
 
-document.getElementById('btn-right-inspector').addEventListener('click', () => switchRightPane('inspector'));
-document.getElementById('btn-right-feed').addEventListener('click', () => switchRightPane('feed'));
+document.getElementById('btn-left-inspector').addEventListener('click', () => switchLeftPane('inspector'));
+document.getElementById('btn-left-feed').addEventListener('click', () => switchLeftPane('feed'));
+
+function switchRouteTab(tab) {
+  const isPlanner = tab === 'planner';
+  const isSaved = tab === 'saved';
+  const isAlerts = tab === 'alerts';
+
+  document.getElementById('btn-route-planner').classList.toggle('active', isPlanner);
+  document.getElementById('btn-route-saved').classList.toggle('active', isSaved);
+  document.getElementById('btn-route-alerts').classList.toggle('active', isAlerts);
+
+  document.getElementById('pane-route-planner').classList.toggle('is-hidden', !isPlanner);
+  document.getElementById('pane-route-saved').classList.toggle('is-hidden', !isSaved);
+  document.getElementById('pane-route-alerts').classList.toggle('is-hidden', !isAlerts);
+
+  if (isSaved) fetchSavedRoutes();
+  if (isAlerts) fetchPersonalizedFeed();
+}
+
+document.getElementById('btn-route-planner').addEventListener('click', () => switchRouteTab('planner'));
+document.getElementById('btn-route-saved').addEventListener('click', () => switchRouteTab('saved'));
+document.getElementById('btn-route-alerts').addEventListener('click', () => switchRouteTab('alerts'));
 
 document.querySelectorAll('.bottom-nav .nav-item').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -1389,13 +1943,13 @@ document.querySelectorAll('.bottom-nav .nav-item').forEach((btn) => {
     if (target === 'map') {
       document.getElementById('map-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
     } else if (target === 'inspector') {
-      switchRightPane('inspector');
-      document.getElementById('panel-right').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else if (target === 'feed') {
-      switchRightPane('feed');
-      document.getElementById('panel-right').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else if (target === 'presets') {
+      switchLeftPane('inspector');
       document.getElementById('panel-left').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (target === 'feed') {
+      switchLeftPane('feed');
+      document.getElementById('panel-left').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (target === 'route') {
+      document.getElementById('panel-right').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   });
 });
@@ -1434,6 +1988,8 @@ function updateUserUI() {
   if (selectedStation) {
     selectStation(selectedStation);
   }
+  fetchSavedRoutes();
+  fetchPersonalizedFeed();
 }
 
 function setActiveUserIndex(index) {
@@ -1576,9 +2132,20 @@ document.getElementById('btn-auth-logout').addEventListener('click', () => {
 
 // --- Bootstrap ---
 async function refreshAll() {
-  await fetchGlobalFeed();
+  await Promise.all([
+    fetchGlobalFeed(),
+    activeToken ? fetchSavedRoutes() : Promise.resolve(),
+    activeToken ? fetchPersonalizedFeed() : Promise.resolve(),
+  ]);
   if (selectedStation) {
     await fetchStationLiveStatus(selectedStation.id);
+  }
+  if (activeComputedRoute) {
+    await computeRoute(
+      activeComputedRoute.originStationId,
+      activeComputedRoute.destinationStationId,
+      { focus: false, silent: true }
+    );
   }
   draw();
 }
@@ -1607,12 +2174,17 @@ async function init() {
     if (stationsRes.ok) {
       stations = await stationsRes.json();
       document.getElementById('stat-stations').textContent = String(stations.length);
-      renderPresetGrid();
+      populateRouteSelects();
     }
 
-    await fetchGlobalFeed();
+    await refreshAll();
     resetViewToCenter();
-    setInterval(fetchGlobalFeed, 3500);
+    setInterval(() => {
+      fetchGlobalFeed();
+      if (activeToken) {
+        fetchPersonalizedFeed();
+      }
+    }, 3500);
     showToast(`Sandbox ready: ${stations.length} stations loaded.`);
   } catch (err) {
     document.getElementById('server-status-badge').textContent = 'API Error';

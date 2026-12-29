@@ -1,7 +1,12 @@
 export interface TransitTrack {
   line: string;
+  canonicalLine?: string;
   color: string;
   stationNames: string[];
+}
+
+export function getCanonicalTrackLine(track: TransitTrack): string {
+  return track.canonicalLine ?? track.line;
 }
 
 export const TRANSIT_TRACKS: TransitTrack[] = [
@@ -37,6 +42,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
   },
   {
     line: 'Bogor Line (Nambo)',
+    canonicalLine: 'Bogor Line',
     color: '#EC2329',
     stationNames: [
       'Stasiun Citayam',

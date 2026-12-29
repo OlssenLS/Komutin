@@ -7,6 +7,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { StationsModule } from './stations/stations.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 import { SimulatorModule } from './simulator/simulator.module.js';
+import { CommuteRouteModule } from './commute-route/commute-route.module.js';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { SimulatorModule } from './simulator/simulator.module.js';
     StationsModule,
     ReportsModule,
     SimulatorModule,
+    CommuteRouteModule,
   ],
   controllers: [AppController],
   providers: [AppService],

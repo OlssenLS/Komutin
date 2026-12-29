@@ -4,12 +4,14 @@ import { cikarangLineStations } from './cikarang-line.js';
 import { rangkasbitungLineStations } from './rangkasbitung-line.js';
 import { tangerangLineStations } from './tangerang-line.js';
 import { tanjungPriokLineStations } from './tanjung-priok-line.js';
+import { soekarnoHattaLineStations } from './soekarno-hatta-line.js';
 
 export * from './bogor-line.js';
 export * from './cikarang-line.js';
 export * from './rangkasbitung-line.js';
 export * from './tangerang-line.js';
 export * from './tanjung-priok-line.js';
+export * from './soekarno-hatta-line.js';
 
 export const krlStations: StationSeedData[] = [
   ...bogorLineStations,
@@ -17,4 +19,5 @@ export const krlStations: StationSeedData[] = [
   ...rangkasbitungLineStations,
   ...tangerangLineStations,
   ...tanjungPriokLineStations,
+  ...soekarnoHattaLineStations,
 ];

@@ -2,6 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
+import { getRequiredJwtSecret } from '../jwt-secret.util.js';
 
 export interface JwtPayload {
   sub: string;
@@ -20,10 +21,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey:
-        configService.get<string>('SUPABASE_JWT_SECRET') ||
-        configService.get<string>('JWT_ACCESS_SECRET') ||
-        'komuter_access_secret_key',
+      secretOrKey: getRequiredJwtSecret(configService, 'JWT_ACCESS_SECRET'),
     });
   }
 

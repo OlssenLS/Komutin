@@ -4,12 +4,27 @@ import {
   Get,
   Body,
   Param,
+  Req,
+  UseGuards,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
 import { StationsService } from './stations.service.js';
 import { NearbyStationsDto } from './dto/nearby-stations.dto.js';
 import { CreateStationDto } from './dto/create-station.dto.js';
+import { ResolveIssueDto } from './dto/resolve-issue.dto.js';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { Role } from '@prisma/client';
+
+interface AuthenticatedRequest {
+  user: {
+    id: string;
+    email?: string;
+    username?: string;
+  };
+}
 
 @Controller('stations')
 export class StationsController {
@@ -27,10 +42,31 @@ export class StationsController {
     return this.stationsService.findAll();
   }
 
+  /**
+   * GET /stations/:id
+   * Canonical Endpoint: Returns full station profile + clean O(1) live status
+   */
   @Get(':id')
   @HttpCode(HttpStatus.OK)
   async findOne(@Param('id') id: string) {
-    return this.stationsService.findOne(id);
+    return this.stationsService.getStationStatus(id);
+  }
+
+  /**
+   * POST /stations/:id/resolve
+   * Symmetric Resolution Endpoint:
+   * Accepts { category, targetKey }
+   */
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/resolve')
+  @HttpCode(HttpStatus.OK)
+  async resolveIssue(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: ResolveIssueDto,
+  ) {
+    const userId = req.user['id'];
+    return this.stationsService.resolveStationIssue(id, userId, dto);
   }
 
   @Get(':id/reports')
@@ -39,6 +75,8 @@ export class StationsController {
     return this.stationsService.findReports(id);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
   @Post()
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateStationDto) {

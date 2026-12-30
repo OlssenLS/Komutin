@@ -19,6 +19,31 @@ import {
   UserDto,
 } from './dto/auth-response.dto.js';
 
+const DEFAULT_ACCESS_EXPIRES_IN_SECONDS = 900;
+
+function parseDurationToSeconds(value: string | undefined): number {
+  if (!value) {
+    return DEFAULT_ACCESS_EXPIRES_IN_SECONDS;
+  }
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(s|m|h|d)?$/i);
+  if (!match) {
+    return DEFAULT_ACCESS_EXPIRES_IN_SECONDS;
+  }
+  const amount = Number(match[1]);
+  const unit = (match[2] || 's').toLowerCase();
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return DEFAULT_ACCESS_EXPIRES_IN_SECONDS;
+  }
+  const multipliers: Record<string, number> = {
+    s: 1,
+    m: 60,
+    h: 3600,
+    d: 86400,
+  };
+  return Math.floor(amount * (multipliers[unit] ?? 1));
+}
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -164,7 +189,7 @@ export class AuthService {
       accessToken,
       refreshToken,
       tokenType: 'Bearer',
-      expiresIn: 900, // 15 minutes in seconds
+      expiresIn: parseDurationToSeconds(accessExpiresIn),
     };
   }
 

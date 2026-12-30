@@ -151,11 +151,42 @@ export function formatSubCategoryHeadline(
   return `${label} di ${stationName}`;
 }
 
+function pruneExpiredStateEntries(
+  state: Record<string, any>,
+  now: Date,
+  fallbackTtlMs?: number,
+): void {
+  const nowMs = now.getTime();
+  for (const [key, entry] of Object.entries(state)) {
+    if (!entry || typeof entry !== 'object') {
+      delete state[key];
+      continue;
+    }
+    if (entry.expiresAt) {
+      const expiresMs = new Date(entry.expiresAt).getTime();
+      if (!Number.isNaN(expiresMs) && expiresMs <= nowMs) {
+        delete state[key];
+      }
+      continue;
+    }
+    if (fallbackTtlMs && entry.lastReportedAt) {
+      const reportedMs = new Date(entry.lastReportedAt).getTime();
+      if (!Number.isNaN(reportedMs) && nowMs - reportedMs > fallbackTtlMs) {
+        delete state[key];
+      }
+    }
+  }
+}
+
 function normalizeLineToken(value: string): string {
   return value
+    .trim()
     .toLowerCase()
-    .replace(/^(krl|mrt|lrt|tj)-/i, '')
-    .replace(/\s+/g, '-');
+    .replace(/^(krl|mrt|lrt|tj|lrtjkt|lrtjbk)[-\s]+/i, '')
+    .replace(/[\s_-]+line$/i, '')
+    .replace(/[\s_]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
 }
 
 function findMatchingStationLine(
@@ -163,15 +194,11 @@ function findMatchingStationLine(
   stationLines: string[],
 ): string | null {
   const cleanInput = normalizeLineToken(lineInput);
+  if (!cleanInput) {
+    return null;
+  }
   return (
-    stationLines.find((l) => {
-      const cleanLine = normalizeLineToken(l);
-      return (
-        cleanLine === cleanInput ||
-        cleanLine.includes(cleanInput) ||
-        cleanInput.includes(cleanLine)
-      );
-    }) ?? null
+    stationLines.find((l) => normalizeLineToken(l) === cleanInput) ?? null
   );
 }
 
@@ -330,14 +357,10 @@ export class ReportsService {
             return false;
           }
 
-          // If entry specifies lineName and user supplied a line, ensure the line matches as well
+          // If entry specifies lineName and user supplied a line, ensure the line matches strictly
           if (d?.lineName) {
             const cleanDestLine = normalizeLineToken(d.lineName);
-            return (
-              cleanInput === cleanDestLine ||
-              cleanInput.includes(cleanDestLine) ||
-              cleanDestLine.includes(cleanInput)
-            );
+            return Boolean(cleanInput) && cleanInput === cleanDestLine;
           }
 
           return true;
@@ -496,6 +519,11 @@ export class ReportsService {
       const delayState = (liveStatus?.delayState as Record<string, any>) || {};
       const facilityState = (liveStatus?.facilityState as Record<string, any>) || {};
       const disruptionState = (liveStatus?.disruptionState as Record<string, any>) || {};
+
+      // Prune expired JSON keys on write to prevent unbounded state bloat
+      pruneExpiredStateEntries(delayState, now);
+      pruneExpiredStateEntries(facilityState, now, FACILITY_STATE_TTL_MS);
+      pruneExpiredStateEntries(disruptionState, now);
 
       if (dto.category === ReportCategory.CROWD) {
         const bucket = getCrowdBucket(dto.subCategory);

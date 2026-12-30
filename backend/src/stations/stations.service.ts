@@ -151,9 +151,6 @@ export class StationsService {
   async findOne(id: string): Promise<Station> {
     const station = await this.prisma.station.findUnique({
       where: { id },
-      include: {
-        liveStatus: true,
-      },
     });
 
     if (!station) {
@@ -586,6 +583,7 @@ export class StationsService {
           category: dto.category,
           subCategory,
           subType,
+          note: dto.note?.trim() || null,
           lineId,
           destinationStationId,
           userLatitude: dto.userLatitude,
@@ -633,6 +631,30 @@ export class StationsService {
             cleared = true;
           } else {
             disruptionState[dto.targetKey] = entry;
+          }
+        }
+      }
+
+      // Prune expired JSON keys on write to prevent unbounded state bloat
+      const nowMs = now.getTime();
+      for (const [state, fallbackTtl] of [
+        [delayState, undefined],
+        [facilityState, FACILITY_STATE_TTL_MS],
+        [disruptionState, undefined],
+      ] as Array<[Record<string, any>, number | undefined]>) {
+        for (const [key, entry] of Object.entries(state)) {
+          if (!entry || typeof entry !== 'object') {
+            delete state[key];
+          } else if (entry.expiresAt) {
+            const expiresMs = new Date(entry.expiresAt).getTime();
+            if (!Number.isNaN(expiresMs) && expiresMs <= nowMs) {
+              delete state[key];
+            }
+          } else if (fallbackTtl && entry.lastReportedAt) {
+            const reportedMs = new Date(entry.lastReportedAt).getTime();
+            if (!Number.isNaN(reportedMs) && nowMs - reportedMs > fallbackTtl) {
+              delete state[key];
+            }
           }
         }
       }

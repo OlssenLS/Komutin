@@ -7,7 +7,8 @@ import {
   DEFAULT_HOP_MINUTES,
   SAME_NODE_TRANSFER_PENALTY,
 } from './commute-route.service.js';
-import { buildTopologyGraph } from '../stations/transit-graph.js';
+import { buildTopologyGraph, TopologyGraph } from '../stations/transit-graph.js';
+import { TRANSIT_TRACKS } from '../stations/transit-tracks.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ReportsService } from '../reports/reports.service.js';
 
@@ -84,17 +85,61 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
   ];
 
   describe('computeRouteFromGraph', () => {
-    it('computes a multi-line transfer route with hub transfer penalty', () => {
+    it('computes a multi-line transfer route with segmentMinutes and hub transfer penalty', () => {
       const graph = buildTopologyGraph(graphStations);
       const result = computeRouteFromGraph(graph, 'cikini', 'sudirman');
 
       expect(result.computedStationIds).toEqual(['cikini', 'manggarai', 'sudirman']);
       expect(result.computedLineIds).toEqual(['Bogor Line', 'Cikarang Line']);
       expect(result.transferCount).toBe(1);
-      // 2 hops * 3m + 1 same-node transfer * 5m = 11m
-      expect(result.estimatedMinutes).toBe(
-        2 * DEFAULT_HOP_MINUTES + SAME_NODE_TRANSFER_PENALTY,
-      );
+      // Cikini->Manggarai (4m) + Manggarai->Sudirman (6m) + 1 same-node transfer (5m) = 15m
+      expect(result.segments[1].minutes).toBe(4);
+      expect(result.segments[2].minutes).toBe(6 + SAME_NODE_TRANSFER_PENALTY);
+      expect(result.estimatedMinutes).toBe(4 + 6 + SAME_NODE_TRANSFER_PENALTY);
+    });
+
+    it('falls back to DEFAULT_HOP_MINUTES when segmentMinutes is omitted on an edge', () => {
+      const customGraph: TopologyGraph = {
+        adjacency: new Map([
+          [
+            'cikini',
+            [
+              {
+                targetId: 'manggarai',
+                targetName: manggarai.name,
+                edgeType: 'LINE',
+                lineName: 'Bogor Line',
+              },
+            ],
+          ],
+          ['manggarai', []],
+        ]),
+        stationById: new Map([
+          ['cikini', cikini],
+          ['manggarai', manggarai],
+        ]),
+        stationByName: new Map([
+          [cikini.name.toLowerCase(), cikini],
+          [manggarai.name.toLowerCase(), manggarai],
+        ]),
+        stationLineIndices: new Map(),
+        sharedSegmentLines: new Map(),
+      };
+
+      const result = computeRouteFromGraph(customGraph, 'cikini', 'manggarai');
+      expect(result.segments[1].minutes).toBe(DEFAULT_HOP_MINUTES);
+      expect(result.estimatedMinutes).toBe(DEFAULT_HOP_MINUTES);
+    });
+
+    it('defines valid segmentMinutes matching stationNames.length - 1 on every track', () => {
+      for (const track of TRANSIT_TRACKS) {
+        expect(track.segmentMinutes.length).toBe(track.stationNames.length - 1);
+        for (const minutes of track.segmentMinutes) {
+          expect(Number.isInteger(minutes)).toBe(true);
+          expect(minutes).toBeGreaterThanOrEqual(2);
+          expect(minutes).toBeLessThanOrEqual(12);
+        }
+      }
     });
 
     it('uses manual TRANSFER_WALK directly between LRT Dukuh Atas BSI and MRT Dukuh Atas BNI without detouring via Sudirman', () => {
@@ -150,6 +195,8 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
       ]);
       expect(result.computedLineIds).toEqual(['Bogor Line']);
       expect(result.transferCount).toBe(0);
+      // Depok->Citayam (9m) + Citayam->Pondok Rajeg (5m) + Pondok Rajeg->Cibinong (6m) = 20m
+      expect(result.estimatedMinutes).toBe(20);
     });
   });
 
@@ -194,7 +241,7 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
 
       expect(saved.computedStationIds).toEqual(['cikini', 'manggarai', 'sudirman']);
       expect(saved.computedLineIds).toEqual(['Bogor Line', 'Cikarang Line']);
-      expect(saved.estimatedMinutes).toBe(11);
+      expect(saved.estimatedMinutes).toBe(15);
     });
 
     it('rejects saving a route with identical origin and destination', async () => {

@@ -51,7 +51,7 @@ interface DijkstraState {
 
 /**
  * Pure weighted Dijkstra over (stationId, currentLine) states.
- * - Charges DEFAULT_HOP_MINUTES per station hop on a LINE edge.
+ * - Charges edge.segmentMinutes (falling back to DEFAULT_HOP_MINUTES) per LINE hop.
  * - Charges SAME_NODE_TRANSFER_PENALTY when switching lines at the same station
  *   (0 penalty when staying on a shared physical trunk segment).
  * - Charges walking minutes + CROSS_OPERATOR_TRANSFER_PENALTY on TRANSFER_WALK edges
@@ -181,7 +181,7 @@ export function computeRouteFromGraph(
             transferInc = 1;
           }
         }
-        stepMinutes += DEFAULT_HOP_MINUTES;
+        stepMinutes += edge.segmentMinutes ?? DEFAULT_HOP_MINUTES;
       }
 
       // Disruption avoidance penalties on intermediate stations

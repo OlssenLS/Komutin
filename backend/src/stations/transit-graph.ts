@@ -1,5 +1,8 @@
+import { Logger } from '@nestjs/common';
 import { Station, TransportType } from '@prisma/client';
 import { TRANSIT_TRACKS, getCanonicalTrackLine } from './transit-tracks.js';
+
+const logger = new Logger('TransitGraph');
 
 export interface GraphEdge {
   targetId: string;
@@ -8,6 +11,7 @@ export interface GraphEdge {
   lineName?: string;
   isSharedTrackSegment?: boolean;
   distanceMeters?: number;
+  segmentMinutes?: number;
 }
 
 export interface TopologyGraph {
@@ -120,6 +124,7 @@ export function buildTopologyGraph(stations: Station[]): TopologyGraph {
     lineName?: string,
     isSharedTrackSegment?: boolean,
     distanceMeters?: number,
+    segmentMinutes?: number,
   ) => {
     const fromEdges = adjacency.get(fromId) || [];
     const toStation = stationById.get(toId);
@@ -139,6 +144,7 @@ export function buildTopologyGraph(stations: Station[]): TopologyGraph {
         lineName,
         isSharedTrackSegment,
         distanceMeters,
+        segmentMinutes,
       });
       adjacency.set(fromId, fromEdges);
     }
@@ -147,13 +153,29 @@ export function buildTopologyGraph(stations: Station[]): TopologyGraph {
   // 1a. Directed E_line edges using canonical line names
   for (const track of TRANSIT_TRACKS) {
     const canonicalLine = getCanonicalTrackLine(track);
-    for (let i = 0; i < track.stationNames.length - 1; i++) {
+    const expectedSegments = track.stationNames.length - 1;
+    const hasValidSegmentMinutes =
+      Array.isArray(track.segmentMinutes) &&
+      track.segmentMinutes.length === expectedSegments;
+
+    if (!hasValidSegmentMinutes) {
+      logger.warn(
+        `Track "${track.line}" segmentMinutes length (${track.segmentMinutes?.length ?? 0}) does not match stationNames.length - 1 (${expectedSegments}); falling back to default hop minutes.`,
+      );
+    }
+
+    for (let i = 0; i < expectedSegments; i++) {
       const stA = stationByName.get(track.stationNames[i].trim().toLowerCase());
       const stB = stationByName.get(track.stationNames[i + 1].trim().toLowerCase());
       if (stA && stB && stA.id !== stB.id) {
         const isShared = (segmentLinesMap.get(`${stA.id}->${stB.id}`)?.size || 0) > 1;
-        addEdge(stA.id, stB.id, 'LINE', canonicalLine, isShared);
-        addEdge(stB.id, stA.id, 'LINE', canonicalLine, isShared);
+        const rawMinutes = hasValidSegmentMinutes ? track.segmentMinutes[i] : undefined;
+        const segmentMinutes =
+          typeof rawMinutes === 'number' && Number.isFinite(rawMinutes) && rawMinutes > 0
+            ? rawMinutes
+            : undefined;
+        addEdge(stA.id, stB.id, 'LINE', canonicalLine, isShared, undefined, segmentMinutes);
+        addEdge(stB.id, stA.id, 'LINE', canonicalLine, isShared, undefined, segmentMinutes);
       }
     }
   }

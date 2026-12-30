@@ -3,6 +3,12 @@ export interface TransitTrack {
   canonicalLine?: string;
   color: string;
   stationNames: string[];
+  /**
+   * Estimated travel time in minutes for each adjacent station pair.
+   * Length must equal stationNames.length - 1.
+   * Initial values computed from Haversine distance / cruise speed + 1m dwell, clamped to [2, 12].
+   */
+  segmentMinutes: number[];
 }
 
 export function getCanonicalTrackLine(track: TransitTrack): string {
@@ -39,6 +45,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun Cilebut',
       'Stasiun Bogor',
     ],
+    segmentMinutes: [3, 3, 3, 2, 4, 4, 4, 4, 4, 3, 2, 5, 5, 5, 2, 5, 2, 5, 3, 9, 9, 8, 12],
   },
   {
     line: 'Bogor Line (Nambo)',
@@ -50,6 +57,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun Cibinong',
       'Stasiun Nambo',
     ],
+    segmentMinutes: [5, 6, 10],
   },
   {
     line: 'Cikarang Line',
@@ -83,6 +91,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun Pondok Jati',
       'Stasiun Jatinegara',
     ],
+    segmentMinutes: [7, 6, 6, 8, 5, 5, 6, 3, 4, 5, 6, 3, 3, 6, 2, 4, 7, 3, 6, 3, 4, 3, 3, 3, 4, 3],
   },
   {
     line: 'Rangkasbitung Line',
@@ -109,6 +118,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun Citeras',
       'Stasiun Rangkasbitung',
     ],
+    segmentMinutes: [6, 7, 11, 4, 4, 8, 3, 5, 5, 3, 8, 12, 5, 7, 6, 5, 4, 12, 12],
   },
   {
     line: 'Tangerang Line',
@@ -126,6 +136,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun Tanah Tinggi',
       'Stasiun Tangerang',
     ],
+    segmentMinutes: [3, 4, 4, 4, 3, 4, 5, 4, 4, 4],
   },
   {
     line: 'Tanjung Priok Line',
@@ -137,6 +148,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun Jakarta International Stadium',
       'Stasiun Tanjung Priok',
     ],
+    segmentMinutes: [3, 4, 4, 5],
   },
   {
     line: 'North South Line',
@@ -156,6 +168,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun MRT Dukuh Atas BNI',
       'Stasiun MRT Bundaran HI Bank Jakarta',
     ],
+    segmentMinutes: [4, 3, 3, 3, 3, 2, 3, 2, 3, 2, 2, 2],
   },
   {
     line: 'Bekasi Line',
@@ -176,6 +189,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun LRT Bekasi Barat',
       'Stasiun LRT Jatimulya',
     ],
+    segmentMinutes: [2, 3, 2, 4, 4, 2, 2, 4, 8, 5, 3, 6, 7],
   },
   {
     line: 'Cibubur Line',
@@ -194,6 +208,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun LRT Ciracas',
       'Stasiun LRT Harjamukti',
     ],
+    segmentMinutes: [2, 3, 2, 4, 4, 2, 2, 9, 4, 4, 10],
   },
   {
     line: 'Southern Line',
@@ -211,6 +226,7 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun LRT Proklamasi',
       'Stasiun LRT Manggarai',
     ],
+    segmentMinutes: [3, 3, 3, 2, 2, 3, 3, 3, 3, 3],
   },
   {
     line: 'Soekarno-Hatta Line',
@@ -223,5 +239,6 @@ export const TRANSIT_TRACKS: TransitTrack[] = [
       'Stasiun Batu Ceper',
       'Stasiun Bandara Soekarno-Hatta',
     ],
+    segmentMinutes: [5, 8, 11, 9, 7],
   },
 ];

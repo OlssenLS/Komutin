@@ -45,10 +45,10 @@ class CreateReportController extends StateNotifier<CreateReportState> {
   Future<bool> submitReport(CreateReportRequest req) async {
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
-      final report = await _repository.createReport(req);
+      final response = await _repository.createReport(req);
       state = state.copyWith(
         isSubmitting: false,
-        submittedReport: report,
+        submittedReport: response.report,
         isSuccess: true,
       );
       return true;
@@ -67,9 +67,9 @@ class CreateReportController extends StateNotifier<CreateReportState> {
   }
 }
 
-/// Provider for live disruptions feed
+/// Provider for live disruptions global feed
 final liveFeedProvider =
-    FutureProvider.autoDispose<LiveDisruptionFeedDto>((ref) async {
+    FutureProvider.autoDispose<List<FeedCardDto>>((ref) async {
   final repo = ref.watch(reportRepositoryProvider);
-  return repo.getFeed();
+  return repo.getGlobalFeed();
 });

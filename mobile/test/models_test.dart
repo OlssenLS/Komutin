@@ -47,78 +47,90 @@ void main() {
   });
 
   group('Report Models Serialization', () {
-    test('CreateReportRequest.toJson serializes correctly', () {
+    test('CreateReportRequest.toJson serializes backend contract fields only', () {
       const request = CreateReportRequest(
         stationId: 'st-1',
-        title: 'Platform overcrowding',
         category: ReportCategory.crowd,
-        impactLevel: DelayImpact.stationOnly,
-        description: 'Large queue at tap gates',
+        subCategory: 'HIGH',
+        userLatitude: -6.2099,
+        userLongitude: 106.8497,
+        note: 'Large queue at tap gates',
       );
 
       final json = request.toJson();
 
       expect(json['stationId'], 'st-1');
-      expect(json['title'], 'Platform overcrowding');
       expect(json['category'], 'CROWD');
-      expect(json['impactLevel'], 'STATION_ONLY');
-      expect(json['description'], 'Large queue at tap gates');
+      expect(json['subCategory'], 'HIGH');
+      expect(json['userLatitude'], -6.2099);
+      expect(json['userLongitude'], 106.8497);
+      expect(json['note'], 'Large queue at tap gates');
+      expect(json.containsKey('title'), isFalse);
+      expect(json.containsKey('impactLevel'), isFalse);
+      expect(json.containsKey('description'), isFalse);
     });
 
-    test('DisruptionReportDto.fromJson parses valid JSON', () {
+    test('CreateReportResponseDto.fromJson unwraps report envelope', () {
       final json = {
-        'id': 'rep-123',
+        'status': 'SUCCESS',
+        'report': {
+          'id': 'rep-123',
+          'stationId': 'st-1',
+          'category': 'DISRUPTION',
+          'subCategory': 'TRACK_INCIDENT',
+          'status': 'PENDING_QUORUM',
+          'lineId': 'Bogor Line',
+          'note': 'Signal issue near platform 3',
+          'isSkippedOrClosed': false,
+          'isLineBlocked': true,
+          'createdAt': '2026-11-11T12:00:00Z',
+        },
+      };
+
+      final response = CreateReportResponseDto.fromJson(json);
+
+      expect(response.status, 'SUCCESS');
+      expect(response.report.id, 'rep-123');
+      expect(response.report.category, ReportCategory.disruption);
+      expect(response.report.subCategory, 'TRACK_INCIDENT');
+      expect(response.report.status, ReportStatus.pendingQuorum);
+      expect(response.report.lineId, 'Bogor Line');
+      expect(response.report.isLineBlocked, isTrue);
+      expect(response.report.note, 'Signal issue near platform 3');
+    });
+
+    test('FeedCardDto.fromJson parses global feed card JSON', () {
+      final json = {
+        'id': 'card-1',
+        'type': 'CORRIDOR_EVENT',
+        'primarySubCategory': 'TRACK_INCIDENT',
+        'title': 'Kendala Jalur Rel di Stasiun Manggarai',
+        'category': 'DISRUPTION',
+        'subCategory': 'TRACK_INCIDENT',
+        'operator': 'KRL',
         'stationId': 'st-1',
-        'userId': 'usr-abc',
-        'title': 'Track Maintenance',
-        'category': 'DELAY',
-        'status': 'VERIFIED',
-        'impactLevel': 'ENTIRE_LINE',
-        'description': 'Speed restrictions in effect',
-        'upvoteCount': 4,
-        'createdAt': '2026-11-11T12:00:00Z',
+        'stationName': 'Stasiun Manggarai',
+        'affectedLines': ['Bogor Line'],
+        'totalReports': 5,
+        'votes': {'upvotes': 4, 'downvotes': 1, 'netScore': 3},
+        'isStationClosed': false,
+        'isLineBlocked': true,
+        'topNote': 'Train holding at platform',
+        'topNotes': ['Train holding at platform'],
+        'status': 'ACTIVE',
+        'updatedAt': '2026-11-12T10:00:00Z',
       };
 
-      final dto = DisruptionReportDto.fromJson(json);
+      final card = FeedCardDto.fromJson(json);
 
-      expect(dto.id, 'rep-123');
-      expect(dto.category, ReportCategory.delay);
-      expect(dto.status, ReportStatus.verified);
-      expect(dto.impactLevel, DelayImpact.entireLine);
-      expect(dto.upvoteCount, 4);
-    });
-    test('LiveDisruptionFeedDto.fromJson parses valid JSON', () {
-      final json = {
-        'globalDisruptions': [
-          {
-            'id': 'g-1',
-            'stationId': 'st-1',
-            'title': 'Power outage',
-            'category': 'DISRUPTION',
-            'status': 'ACTIVE',
-            'upvoteCount': 10,
-            'createdAt': '2026-11-12T10:00:00Z',
-          }
-        ],
-        'lineDelays': [],
-        'crowdStatus': [],
-        'reports': [
-          {
-            'id': 'g-1',
-            'stationId': 'st-1',
-            'title': 'Power outage',
-            'category': 'DISRUPTION',
-            'status': 'ACTIVE',
-            'upvoteCount': 10,
-            'createdAt': '2026-11-12T10:00:00Z',
-          }
-        ],
-      };
-
-      final feed = LiveDisruptionFeedDto.fromJson(json);
-      expect(feed.globalDisruptions.length, 1);
-      expect(feed.reports.length, 1);
-      expect(feed.globalDisruptions.first.title, 'Power outage');
+      expect(card.id, 'card-1');
+      expect(card.type, 'CORRIDOR_EVENT');
+      expect(card.category, ReportCategory.disruption);
+      expect(card.totalReports, 5);
+      expect(card.votes.upvotes, 4);
+      expect(card.votes.netScore, 3);
+      expect(card.topNote, 'Train holding at platform');
+      expect(card.affectedLines, ['Bogor Line']);
     });
   });
 }

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:komuter/features/stations/domain/station_models.dart';
 import 'package:komuter/features/stations/presentation/screens/nearby_station_screen.dart';
-import '../../data/report_repository.dart';
 import '../../domain/report_models.dart';
 import '../controllers/create_report_controller.dart';
 
@@ -19,37 +18,27 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
   String _viewMode = 'submit'; // 'submit' or 'feed'
 
   ReportCategory _selectedCategory = ReportCategory.delay;
-  DelayImpact _selectedImpact = DelayImpact.stationOnly;
-  TrackDirectionScope _selectedTrackScope = TrackDirectionScope.bothWays;
 
-  final _titleController = TextEditingController();
-  final _destinationLabelController = TextEditingController();
-  final _descriptionController = TextEditingController();
-
-  final Set<String> _upvotedIds = {};
+  final _noteController = TextEditingController();
 
   @override
   void dispose() {
-    _titleController.dispose();
-    _destinationLabelController.dispose();
-    _descriptionController.dispose();
+    _noteController.dispose();
     super.dispose();
   }
 
-  void _submit(String stationId) async {
+  void _submit(StationDto station) async {
     if (!_formKey.currentState!.validate()) return;
 
     final request = CreateReportRequest(
-      stationId: stationId,
-      title: _titleController.text.trim(),
+      stationId: station.id,
       category: _selectedCategory,
-      impactLevel: _selectedImpact,
-      trackScope: _selectedTrackScope,
-      destinationLabel: _destinationLabelController.text.trim().isNotEmpty
-          ? _destinationLabelController.text.trim()
-          : null,
-      description: _descriptionController.text.trim().isNotEmpty
-          ? _descriptionController.text.trim()
+      subCategory: _selectedCategory.defaultSubCategory,
+      userLatitude: station.latitude,
+      userLongitude: station.longitude,
+      lineName: station.lineNames.isNotEmpty ? station.lineNames.first : null,
+      note: _noteController.text.trim().isNotEmpty
+          ? _noteController.text.trim()
           : null,
     );
 
@@ -69,28 +58,11 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
   }
 
   void _resetForm() {
-    _titleController.clear();
-    _destinationLabelController.clear();
-    _descriptionController.clear();
+    _noteController.clear();
     setState(() {
       _selectedCategory = ReportCategory.delay;
-      _selectedImpact = DelayImpact.stationOnly;
-      _selectedTrackScope = TrackDirectionScope.bothWays;
     });
     ref.read(createReportControllerProvider.notifier).reset();
-  }
-
-  void _handleUpvote(String reportId) async {
-    final repo = ref.read(reportRepositoryProvider);
-    final upvoted = await repo.toggleUpvote(reportId);
-    setState(() {
-      if (upvoted) {
-        _upvotedIds.add(reportId);
-      } else {
-        _upvotedIds.remove(reportId);
-      }
-    });
-    ref.invalidate(liveFeedProvider);
   }
 
   @override
@@ -181,8 +153,7 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
         ),
       ),
       data: (feed) {
-        final reports = feed.reports;
-        if (reports.isEmpty) {
+        if (feed.isEmpty) {
           return RefreshIndicator(
             onRefresh: () async => ref.invalidate(liveFeedProvider),
             child: ListView(
@@ -214,10 +185,9 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
           onRefresh: () async => ref.invalidate(liveFeedProvider),
           child: ListView.builder(
             padding: const EdgeInsets.all(16.0),
-            itemCount: reports.length,
+            itemCount: feed.length,
             itemBuilder: (context, index) {
-              final report = reports[index];
-              return _buildReportItemCard(report);
+              return _buildReportItemCard(feed[index]);
             },
           ),
         );
@@ -225,9 +195,8 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
     );
   }
 
-  Widget _buildReportItemCard(DisruptionReportDto report) {
+  Widget _buildReportItemCard(FeedCardDto report) {
     final theme = Theme.of(context);
-    final isUpvoted = _upvotedIds.contains(report.id) || report.userHasUpvoted;
 
     Color badgeColor;
     switch (report.category) {
@@ -258,16 +227,9 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
                   label: Text(report.category.label),
                   backgroundColor: badgeColor,
                 ),
-                if (report.status == ReportStatus.verified) ...[
-                  const SizedBox(width: 8),
-                  Badge(
-                    label: const Text('VERIFIED'),
-                    backgroundColor: theme.colorScheme.primary,
-                  ),
-                ],
                 const Spacer(),
                 Text(
-                  '${report.upvoteCount} upvotes',
+                  '${report.totalReports} reports',
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.bold,
                   ),
@@ -281,56 +243,19 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
                 fontWeight: FontWeight.bold,
               ),
             ),
-            if (report.destinationLabel != null) ...[
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  const Icon(Icons.navigation_outlined, size: 14),
-                  const SizedBox(width: 4),
-                  Text(
-                    report.destinationLabel!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.primary,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            if (report.description != null && report.description!.isNotEmpty) ...[
+            if (report.topNote != null && report.topNote!.isNotEmpty) ...[
               const SizedBox(height: 6),
               Text(
-                report.description!,
+                report.topNote!,
                 style: theme.textTheme.bodyMedium,
               ),
             ],
             const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                if (report.stationName != null)
-                  Text(
-                    report.stationName!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.outline,
-                    ),
-                  )
-                else
-                  const SizedBox(),
-                FilledButton.tonalIcon(
-                  style: isUpvoted
-                      ? FilledButton.styleFrom(
-                          backgroundColor: theme.colorScheme.primary,
-                          foregroundColor: theme.colorScheme.onPrimary,
-                        )
-                      : null,
-                  onPressed: () => _handleUpvote(report.id),
-                  icon: Icon(
-                    isUpvoted ? Icons.thumb_up : Icons.thumb_up_alt_outlined,
-                    size: 16,
-                  ),
-                  label: Text(isUpvoted ? 'Upvoted' : 'Upvote (+15m)'),
-                ),
-              ],
+            Text(
+              report.stationName,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
             ),
           ],
         ),
@@ -482,100 +407,12 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
                 },
               ),
               const SizedBox(height: 20),
-              Text(
-                'Impact Level',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<DelayImpact>(
-                segments: const [
-                  ButtonSegment(
-                    value: DelayImpact.singleVehicle,
-                    label: Text('Single Train'),
-                  ),
-                  ButtonSegment(
-                    value: DelayImpact.stationOnly,
-                    label: Text('Station Only'),
-                  ),
-                  ButtonSegment(
-                    value: DelayImpact.lineSection,
-                    label: Text('Line Section'),
-                  ),
-                  ButtonSegment(
-                    value: DelayImpact.entireLine,
-                    label: Text('Entire Line'),
-                  ),
-                ],
-                selected: {_selectedImpact},
-                onSelectionChanged: (set) {
-                  setState(() {
-                    _selectedImpact = set.first;
-                  });
-                },
-              ),
-              const SizedBox(height: 20),
-              Text(
-                'Track Direction Scope',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<TrackDirectionScope>(
-                segments: const [
-                  ButtonSegment(
-                    value: TrackDirectionScope.bothWays,
-                    label: Text('Both Ways'),
-                  ),
-                  ButtonSegment(
-                    value: TrackDirectionScope.directional,
-                    label: Text('Directional'),
-                  ),
-                ],
-                selected: {_selectedTrackScope},
-                onSelectionChanged: (set) {
-                  setState(() {
-                    _selectedTrackScope = set.first;
-                  });
-                },
-              ),
-              if (_selectedTrackScope == TrackDirectionScope.directional) ...[
-                const SizedBox(height: 14),
-                TextFormField(
-                  controller: _destinationLabelController,
-                  decoration: const InputDecoration(
-                    labelText: 'Target Direction / Destination',
-                    hintText: 'e.g. Arah Jakarta Kota / Arah Bogor',
-                    prefixIcon: Icon(Icons.navigation_outlined),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 20),
               TextFormField(
-                controller: _titleController,
-                decoration: const InputDecoration(
-                  labelText: 'Disruption Title',
-                  hintText: 'e.g. Signal failure on Platform 3',
-                  prefixIcon: Icon(Icons.title),
-                ),
-                validator: (val) {
-                  if (val == null || val.trim().isEmpty) {
-                    return 'Please enter a report title';
-                  }
-                  if (val.trim().length < 5) {
-                    return 'Title must be at least 5 characters';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: _descriptionController,
+                controller: _noteController,
                 maxLines: 3,
+                maxLength: 120,
                 decoration: const InputDecoration(
-                  labelText: 'Description (Optional)',
+                  labelText: 'Note (Optional)',
                   hintText: 'Provide additional details for commuters...',
                   alignLabelWithHint: true,
                   prefixIcon: Padding(
@@ -595,7 +432,7 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
               FilledButton.icon(
                 onPressed: (state.isSubmitting || selectedStation == null)
                     ? null
-                    : () => _submit(selectedStation.id),
+                    : () => _submit(selectedStation),
                 icon: state.isSubmitting
                     ? const SizedBox(
                         width: 18,
@@ -655,14 +492,6 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            Text(
-              report.title,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: theme.colorScheme.onPrimaryContainer,
-              ),
-            ),
-            const SizedBox(height: 6),
             Wrap(
               spacing: 6,
               children: [
@@ -670,17 +499,17 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
                   label: Text(report.category.label),
                   visualDensity: VisualDensity.compact,
                 ),
-                if (report.impactLevel != null)
+                if (report.subCategory.isNotEmpty)
                   Chip(
-                    label: Text(report.impactLevel!.label),
+                    label: Text(report.subCategory),
                     visualDensity: VisualDensity.compact,
                   ),
               ],
             ),
-            if (report.description != null && report.description!.isNotEmpty) ...[
+            if (report.note != null && report.note!.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(
-                report.description!,
+                report.note!,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onPrimaryContainer,
                 ),

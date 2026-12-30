@@ -2,8 +2,7 @@ enum ReportCategory {
   crowd('CROWD', 'Crowd Density'),
   delay('DELAY', 'Schedule Delay'),
   facility('FACILITY', 'Facility Outage'),
-  disruption('DISRUPTION', 'Critical Disruption'),
-  event('EVENT', 'Public Event');
+  disruption('DISRUPTION', 'Critical Disruption');
 
   final String value;
   final String label;

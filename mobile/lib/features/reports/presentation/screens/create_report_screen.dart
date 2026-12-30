@@ -243,9 +243,6 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
       case ReportCategory.facility:
         badgeColor = Colors.blueGrey;
         break;
-      case ReportCategory.event:
-        badgeColor = Colors.indigo;
-        break;
     }
 
     return Card.outlined(

@@ -4,7 +4,7 @@
 Welcome to the **Komutin Live Disruption** backend integration guide for the Flutter migration (`feat/live-disruptions-flutter`). This document outlines how live station states, reporting, symmetric resolution, and global feeds work.
 
 > [!NOTE]
-> **EVENT Section Status**: The `EVENT` category (mass gatherings, car-free days, concerts, protests) is currently **WIP (Work In Progress)** and is omitted from active station state processing. The live reporting engine currently focuses on operational states: `CROWD`, `DELAY`, `FACILITY`, and `DISRUPTION`.
+> **Report Categories vs. Events**: User-submitted reports strictly use four operational categories: `CROWD`, `DELAY`, `FACILITY`, and `DISRUPTION`. There is no user-submitted `EVENT` report category — feed **events** are created automatically by the event-merging pipeline (or in the future by moderators).
 
 ---
 
@@ -37,7 +37,6 @@ export enum ReportCategory {
   DELAY = 'DELAY',
   FACILITY = 'FACILITY',
   DISRUPTION = 'DISRUPTION',
-  // Note: EVENT is currently WIP
 }
 
 export enum ReportSubCategory {

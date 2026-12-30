@@ -2379,8 +2379,6 @@ async function refreshAll() {
 }
 
 async function init() {
-  const statusBadge = document.getElementById('server-status-badge');
-  statusBadge.title = window.location.origin;
   resizeCanvas();
 
   try {
@@ -2402,7 +2400,6 @@ async function init() {
 
     if (stationsRes.ok) {
       stations = await stationsRes.json();
-      statusBadge.title = `${window.location.origin} · ${stations.length} stations`;
       populateRouteSelects();
     }
 
@@ -2416,9 +2413,10 @@ async function init() {
     }, 3500);
     showToast(`Sandbox ready: ${stations.length} stations loaded.`);
   } catch (err) {
-    statusBadge.textContent = 'API Error';
-    statusBadge.classList.remove('badge-green');
-    statusBadge.classList.add('badge-red');
+    const statusDot = document.getElementById('system-status-dot');
+    const statusText = document.getElementById('system-status-text');
+    if (statusDot) statusDot.classList.add('emergency');
+    if (statusText) statusText.textContent = 'API ERROR';
     showToast(`Warning: ${err.message}`);
   }
 }

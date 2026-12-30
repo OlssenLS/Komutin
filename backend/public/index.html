@@ -24,13 +24,12 @@
 
         <div class="topbar-actions">
           <div class="sim-controls" role="group" aria-label="Simulator controls">
-            <span class="badge badge-green" id="server-status-badge" title="Simulator API status">API Active</span>
-            <button type="button" class="btn btn-blue btn-sm" id="btn-refresh-feed">Reload</button>
-            <button type="button" class="btn btn-danger-outline btn-sm" id="btn-reset-all">Reset</button>
+            <button type="button" class="btn btn-blue btn-sm topbar-pill" id="btn-refresh-feed">Reload</button>
+            <button type="button" class="btn btn-danger-outline btn-sm topbar-pill" id="btn-reset-all">Reset</button>
           </div>
 
-          <div class="points-pill" title="Active account contribution points">
-            <svg class="star-svg" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+          <div class="points-pill topbar-pill" title="Active account contribution points">
+            <svg class="star-svg" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
               <path fill="currentColor" stroke="#18181B" stroke-width="1.6" stroke-linejoin="round" d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5z"/>
             </svg>
             <span id="header-points">0</span>
@@ -38,13 +37,13 @@
           </div>
 
           <div class="user-switcher" role="group" aria-label="Select simulation operator">
-            <button type="button" class="pill-btn active" id="btn-user-alpha">Alpha</button>
-            <button type="button" class="pill-btn" id="btn-user-beta">Beta</button>
-            <button type="button" class="pill-btn" id="btn-user-gamma">Gamma</button>
-            <button type="button" class="pill-btn pill-btn-accent" id="btn-open-auth-modal">Account</button>
+            <button type="button" class="pill-btn topbar-pill active" id="btn-user-alpha">Alpha</button>
+            <button type="button" class="pill-btn topbar-pill" id="btn-user-beta">Beta</button>
+            <button type="button" class="pill-btn topbar-pill" id="btn-user-gamma">Gamma</button>
+            <button type="button" class="pill-btn pill-btn-accent topbar-pill" id="btn-open-auth-modal">Account</button>
           </div>
 
-          <div class="status-pill" id="system-status-pill">
+          <div class="status-pill topbar-pill" id="system-status-pill">
             <span class="status-dot" id="system-status-dot"></span>
             <span id="system-status-text">NETWORK NORMAL</span>
           </div>
@@ -54,22 +53,25 @@
 
     <!-- Main 3-Column Desktop Workspace -->
     <main class="workspace" id="workspace">
-      <!-- Left Column: Search Stations + Station Inspector / Global Feed Tabs -->
+      <!-- Left Column: Compact Search + Station Inspector / Global Feed Tabs -->
       <aside class="panel panel-left" id="panel-left">
-        <section class="nb-card search-card">
-          <div class="card-header-row compact-row">
-            <label class="card-title" for="station-search-input">Search Stations</label>
-            <span class="badge badge-cream mono">Jump</span>
+        <div class="search-wrap">
+          <div class="search-field">
+            <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"/>
+              <path d="M20 20l-3.5-3.5"/>
+            </svg>
+            <input
+              type="text"
+              id="station-search-input"
+              class="search-input"
+              placeholder="Search stations..."
+              aria-label="Search stations"
+              autocomplete="off"
+            />
           </div>
-          <input
-            type="text"
-            id="station-search-input"
-            class="nb-input"
-            placeholder="Manggarai, Bekasi Timur, Sudirman..."
-            autocomplete="off"
-          />
           <div class="search-results" id="search-results"></div>
-        </section>
+        </div>
 
         <div class="segmented-tabs column-tabs" role="tablist">
           <button type="button" class="seg-tab active" id="btn-left-inspector" role="tab">Station Inspector</button>
@@ -141,13 +143,6 @@
 
       <!-- Right Column: Commute Route -->
       <aside class="panel panel-right" id="panel-right">
-        <section class="nb-card route-header-card">
-          <div class="card-header-row compact-row">
-            <h2 class="card-title">Commute Route</h2>
-          </div>
-          <p class="route-subtitle">Compute live reroutes, save frequent trips, and track alerts matching your corridor.</p>
-        </section>
-
         <div class="segmented-tabs column-tabs route-tabs" role="tablist">
           <button type="button" class="seg-tab active" id="btn-route-planner" role="tab">Planner</button>
           <button type="button" class="seg-tab" id="btn-route-saved" role="tab">

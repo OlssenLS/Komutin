@@ -6,6 +6,12 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StationsService } from '../stations/stations.service.js';
 import { lockStationLiveStatus } from '../stations/station-live-status.lock.js';
+import {
+  REPORT_TTL_MAP,
+  FACILITY_STATE_TTL_MS,
+  isFacilityActive,
+  pruneExpiredStateEntries,
+} from '../stations/station-live-status.utils.js';
 import { EventMergingService, MergedFeedCard, FeedCardType } from './event-merging.service.js';
 import {
   CreateReportDto,
@@ -93,15 +99,6 @@ export function getDisruptionDefaults(
 export type DisruptionAlertCard = MergedFeedCard;
 export type { MergedFeedCard, FeedCardType };
 
-const TTL_MAP: Record<ReportCategory, number> = {
-  [ReportCategory.CROWD]: 15 * 60 * 1000,
-  [ReportCategory.DELAY]: 45 * 60 * 1000,
-  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000, // Per-user anti-spam cooldown
-  [ReportCategory.DISRUPTION]: 2 * 60 * 60 * 1000,
-};
-
-const FACILITY_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day state expiry
-
 function getCrowdBucket(
   subCategory: ReportSubCategory,
 ): 'low' | 'medium' | 'high' | 'very_high' {
@@ -149,33 +146,6 @@ export function formatSubCategoryHeadline(
   };
   const label = titles[subCategory] || subCategory.replace(/_/g, ' ');
   return `${label} di ${stationName}`;
-}
-
-function pruneExpiredStateEntries(
-  state: Record<string, any>,
-  now: Date,
-  fallbackTtlMs?: number,
-): void {
-  const nowMs = now.getTime();
-  for (const [key, entry] of Object.entries(state)) {
-    if (!entry || typeof entry !== 'object') {
-      delete state[key];
-      continue;
-    }
-    if (entry.expiresAt) {
-      const expiresMs = new Date(entry.expiresAt).getTime();
-      if (!Number.isNaN(expiresMs) && expiresMs <= nowMs) {
-        delete state[key];
-      }
-      continue;
-    }
-    if (fallbackTtlMs && entry.lastReportedAt) {
-      const reportedMs = new Date(entry.lastReportedAt).getTime();
-      if (!Number.isNaN(reportedMs) && nowMs - reportedMs > fallbackTtlMs) {
-        delete state[key];
-      }
-    }
-  }
 }
 
 function normalizeLineToken(value: string): string {
@@ -375,7 +345,7 @@ export class ReportsService {
     }
 
     const now = new Date();
-    const cooldownMs = TTL_MAP[dto.category];
+    const cooldownMs = REPORT_TTL_MAP[dto.category];
     const stateTtlMs =
       dto.category === ReportCategory.FACILITY
         ? FACILITY_STATE_TTL_MS
@@ -566,14 +536,7 @@ export class ReportsService {
       } else if (dto.category === ReportCategory.FACILITY) {
         const facilityKey = dto.subCategory;
         const existingFacility = facilityState[facilityKey];
-        const isExistingActive =
-          existingFacility &&
-          (existingFacility.expiresAt
-            ? new Date(existingFacility.expiresAt) > now
-            : existingFacility.lastReportedAt
-              ? now.getTime() - new Date(existingFacility.lastReportedAt).getTime() <=
-                FACILITY_STATE_TTL_MS
-              : false);
+        const isExistingActive = isFacilityActive(existingFacility, now);
 
         const currentFacility = isExistingActive
           ? existingFacility

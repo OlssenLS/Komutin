@@ -5,6 +5,13 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { lockStationLiveStatus } from './station-live-status.lock.js';
+import {
+  REPORT_TTL_MAP,
+  FACILITY_STATE_TTL_MS,
+  calculateHaversineDistanceMeters as computeHaversineDistanceMeters,
+  isFacilityActive,
+  pruneExpiredStateEntries,
+} from './station-live-status.utils.js';
 import { NearbyStationsDto } from './dto/nearby-stations.dto.js';
 import { CreateStationDto } from './dto/create-station.dto.js';
 import { ResolveIssueDto } from './dto/resolve-issue.dto.js';
@@ -31,15 +38,6 @@ export interface NearbyStationsResponse {
   nearbyStations: StationWithDistance[];
 }
 
-const TTL_MAP: Record<ReportCategory, number> = {
-  [ReportCategory.CROWD]: 15 * 60 * 1000,
-  [ReportCategory.DELAY]: 45 * 60 * 1000,
-  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000, // Per-user anti-spam cooldown
-  [ReportCategory.DISRUPTION]: 2 * 60 * 60 * 1000,
-};
-
-const FACILITY_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day state expiry
-
 const VALID_FACILITIES: string[] = [
   ReportSubCategory.ESCALATOR,
   ReportSubCategory.LIFT,
@@ -59,20 +57,6 @@ const VALID_DISRUPTIONS: string[] = [
   ),
 ];
 
-function isFacilityActive(entry: any, now: Date): boolean {
-  if (!entry) return false;
-  if (entry.expiresAt) {
-    return new Date(entry.expiresAt) > now;
-  }
-  if (entry.lastReportedAt) {
-    return (
-      now.getTime() - new Date(entry.lastReportedAt).getTime() <=
-      FACILITY_STATE_TTL_MS
-    );
-  }
-  return false;
-}
-
 @Injectable()
 export class StationsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -87,20 +71,7 @@ export class StationsService {
     lat2: number,
     lon2: number,
   ): number {
-    const R = 6371000; // Earth radius in meters
-    const toRad = (deg: number) => (deg * Math.PI) / 180;
-
-    const dLat = toRad(lat2 - lat1);
-    const dLon = toRad(lon2 - lon1);
-    const rLat1 = toRad(lat1);
-    const rLat2 = toRad(lat2);
-
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos(rLat1) * Math.cos(rLat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-    return Math.round(R * c * 10) / 10;
+    return computeHaversineDistanceMeters(lat1, lon1, lat2, lon2);
   }
 
   async findNearby(dto: NearbyStationsDto): Promise<NearbyStationsResponse> {
@@ -471,7 +442,7 @@ export class StationsService {
     }
 
     const now = new Date();
-    const cooldownMs = TTL_MAP[dto.category] || 2 * 60 * 60 * 1000;
+    const cooldownMs = REPORT_TTL_MAP[dto.category] || 2 * 60 * 60 * 1000;
     const stateTtlMs =
       dto.category === ReportCategory.FACILITY
         ? FACILITY_STATE_TTL_MS
@@ -636,28 +607,9 @@ export class StationsService {
       }
 
       // Prune expired JSON keys on write to prevent unbounded state bloat
-      const nowMs = now.getTime();
-      for (const [state, fallbackTtl] of [
-        [delayState, undefined],
-        [facilityState, FACILITY_STATE_TTL_MS],
-        [disruptionState, undefined],
-      ] as Array<[Record<string, any>, number | undefined]>) {
-        for (const [key, entry] of Object.entries(state)) {
-          if (!entry || typeof entry !== 'object') {
-            delete state[key];
-          } else if (entry.expiresAt) {
-            const expiresMs = new Date(entry.expiresAt).getTime();
-            if (!Number.isNaN(expiresMs) && expiresMs <= nowMs) {
-              delete state[key];
-            }
-          } else if (fallbackTtl && entry.lastReportedAt) {
-            const reportedMs = new Date(entry.lastReportedAt).getTime();
-            if (!Number.isNaN(reportedMs) && nowMs - reportedMs > fallbackTtl) {
-              delete state[key];
-            }
-          }
-        }
-      }
+      pruneExpiredStateEntries(delayState, now);
+      pruneExpiredStateEntries(facilityState, now, FACILITY_STATE_TTL_MS);
+      pruneExpiredStateEntries(disruptionState, now);
 
       await tx.stationLiveStatus.update({
         where: { stationId },

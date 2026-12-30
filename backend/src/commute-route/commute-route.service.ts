@@ -51,7 +51,7 @@ interface DijkstraState {
 
 /**
  * Pure weighted Dijkstra over (stationId, currentLine) states.
- * - Charges DEFAULT_HOP_MINUTES per station hop on a LINE edge.
+ * - Charges edge.segmentMinutes (falling back to DEFAULT_HOP_MINUTES) per LINE hop.
  * - Charges SAME_NODE_TRANSFER_PENALTY when switching lines at the same station
  *   (0 penalty when staying on a shared physical trunk segment).
  * - Charges walking minutes + CROSS_OPERATOR_TRANSFER_PENALTY on TRANSFER_WALK edges
@@ -65,6 +65,7 @@ export function computeRouteFromGraph(
   destinationStationId: string,
   closedStationIds: Set<string> = new Set(),
   blockedStationIds: Set<string> = new Set(),
+  blockedStationLines: Map<string, Set<string>> = new Map(),
 ): ComputedRouteResult {
   const origin = graph.stationById.get(originStationId);
   const destination = graph.stationById.get(destinationStationId);
@@ -106,7 +107,13 @@ export function computeRouteFromGraph(
   const visited = new Set<string>();
   const prev = new Map<
     string,
-    { fromKey: string; segment: RouteSegment; transfers: number; minutes: number }
+    {
+      fromKey: string;
+      segment: RouteSegment;
+      transfers: number;
+      minutes: number;
+      blockedStationId?: string;
+    }
   >();
 
   const queue: DijkstraState[] = [
@@ -176,21 +183,41 @@ export function computeRouteFromGraph(
         } else {
           nextLine = edgeLine;
           if (curr.currentLine && curr.currentLine !== edgeLine) {
-            stepPenalty += SAME_NODE_TRANSFER_PENALTY;
             stepMinutes += SAME_NODE_TRANSFER_PENALTY;
             transferInc = 1;
           }
         }
-        stepMinutes += DEFAULT_HOP_MINUTES;
+        stepMinutes += edge.segmentMinutes ?? DEFAULT_HOP_MINUTES;
       }
 
-      // Disruption avoidance penalties on intermediate stations
-      if (!isEndpoint) {
-        if (closedStationIds.has(nextStationId)) {
-          stepPenalty += CLOSED_STATION_PENALTY;
-        } else if (blockedStationIds.has(nextStationId)) {
-          stepPenalty += LINE_BLOCKED_PENALTY;
-        }
+      // Disruption avoidance penalties on intermediate stations (line-scoped when available)
+      let blockedStationId: string | undefined;
+      const edgeLineForBlockCheck =
+        edge.edgeType === 'LINE' ? (edge.lineName ?? 'UNKNOWN') : null;
+      const enteredClosed = !isEndpoint && closedStationIds.has(nextStationId);
+      const enteredBlocked =
+        !isEndpoint &&
+        (blockedStationIds.has(nextStationId) ||
+          (edgeLineForBlockCheck !== null &&
+            Boolean(
+              blockedStationLines.get(nextStationId)?.has(edgeLineForBlockCheck),
+            )));
+      const transferredOntoBlocked =
+        curr.stationId !== originStationId &&
+        edgeLineForBlockCheck !== null &&
+        curr.currentLine !== edgeLineForBlockCheck &&
+        Boolean(
+          blockedStationLines.get(curr.stationId)?.has(edgeLineForBlockCheck),
+        );
+
+      if (enteredClosed) {
+        stepPenalty += CLOSED_STATION_PENALTY;
+      } else if (enteredBlocked) {
+        stepPenalty += LINE_BLOCKED_PENALTY;
+        blockedStationId = nextStationId;
+      } else if (transferredOntoBlocked) {
+        stepPenalty += LINE_BLOCKED_PENALTY;
+        blockedStationId = curr.stationId;
       }
 
       const nextCost = curr.cost + stepMinutes + stepPenalty;
@@ -204,6 +231,7 @@ export function computeRouteFromGraph(
           fromKey: curr.key,
           transfers: nextTransfers,
           minutes: nextMinutes,
+          blockedStationId,
           segment: {
             stationId: nextStationId,
             stationName: edge.targetName,
@@ -235,11 +263,15 @@ export function computeRouteFromGraph(
 
   // Reconstruct path
   const segmentsReversed: RouteSegment[] = [];
+  const usedBlockedSet = new Set<string>();
   let cursor: string | undefined = goalKey;
   while (cursor && cursor !== startKey) {
     const link = prev.get(cursor);
     if (!link) break;
     segmentsReversed.push(link.segment);
+    if (link.blockedStationId) {
+      usedBlockedSet.add(link.blockedStationId);
+    }
     cursor = link.fromKey;
   }
 
@@ -266,8 +298,8 @@ export function computeRouteFromGraph(
   const usedClosedStationIds = computedStationIds.filter((id) =>
     closedStationIds.has(id),
   );
-  const usedBlockedStationIds = computedStationIds.filter(
-    (id) => !closedStationIds.has(id) && blockedStationIds.has(id),
+  const usedBlockedStationIds = Array.from(usedBlockedSet).filter(
+    (id) => !closedStationIds.has(id),
   );
 
   return {
@@ -306,15 +338,23 @@ export class CommuteRouteService {
 
     const closedStationIds = new Set<string>();
     const blockedStationIds = new Set<string>();
+    const blockedStationLines = new Map<string, Set<string>>();
     for (const card of feed) {
+      const targetIds = card.epicenterStationIds || [card.stationId];
       if (card.isStationClosed || card.isSkippedOrClosed) {
-        (card.epicenterStationIds || [card.stationId]).forEach((id) =>
-          closedStationIds.add(id),
-        );
+        targetIds.forEach((id) => closedStationIds.add(id));
       } else if (card.isLineBlocked) {
-        (card.epicenterStationIds || [card.stationId]).forEach((id) =>
-          blockedStationIds.add(id),
-        );
+        if (card.mergeScope !== 'STATION_WIDE' && card.affectedLines?.length) {
+          for (const id of targetIds) {
+            if (!blockedStationLines.has(id)) {
+              blockedStationLines.set(id, new Set());
+            }
+            const lines = blockedStationLines.get(id)!;
+            card.affectedLines.forEach((line) => lines.add(line));
+          }
+        } else {
+          targetIds.forEach((id) => blockedStationIds.add(id));
+        }
       }
     }
 
@@ -325,6 +365,7 @@ export class CommuteRouteService {
       destinationStationId,
       closedStationIds,
       blockedStationIds,
+      blockedStationLines,
     );
   }
 
@@ -417,11 +458,23 @@ export class CommuteRouteService {
 
     const routeBreakdown = routes.map((route) => {
       const stationSet = new Set(route.computedStationIds);
+      const lineSet = new Set(route.computedLineIds);
       const alerts = globalFeed.filter((card) => {
         const affIds = card.affectedStationIds?.length
           ? card.affectedStationIds
           : [card.stationId];
-        return affIds.some((id) => stationSet.has(id));
+        if (!affIds.some((id) => stationSet.has(id))) {
+          return false;
+        }
+        const isStationWide =
+          card.mergeScope === 'STATION_WIDE' ||
+          card.isStationClosed ||
+          card.isSkippedOrClosed ||
+          !card.affectedLines?.length;
+        if (isStationWide) {
+          return true;
+        }
+        return card.affectedLines.some((line) => lineSet.has(line));
       });
 
       const routeLabel =

@@ -5,9 +5,11 @@ import {
   computeRouteFromGraph,
   CLOSED_STATION_PENALTY,
   DEFAULT_HOP_MINUTES,
+  LINE_BLOCKED_PENALTY,
   SAME_NODE_TRANSFER_PENALTY,
 } from './commute-route.service.js';
-import { buildTopologyGraph } from '../stations/transit-graph.js';
+import { buildTopologyGraph, TopologyGraph } from '../stations/transit-graph.js';
+import { TRANSIT_TRACKS } from '../stations/transit-tracks.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ReportsService } from '../reports/reports.service.js';
 
@@ -84,17 +86,62 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
   ];
 
   describe('computeRouteFromGraph', () => {
-    it('computes a multi-line transfer route with hub transfer penalty', () => {
+    it('computes a multi-line transfer route with segmentMinutes and hub transfer penalty', () => {
       const graph = buildTopologyGraph(graphStations);
       const result = computeRouteFromGraph(graph, 'cikini', 'sudirman');
 
       expect(result.computedStationIds).toEqual(['cikini', 'manggarai', 'sudirman']);
       expect(result.computedLineIds).toEqual(['Bogor Line', 'Cikarang Line']);
       expect(result.transferCount).toBe(1);
-      // 2 hops * 3m + 1 same-node transfer * 5m = 11m
-      expect(result.estimatedMinutes).toBe(
-        2 * DEFAULT_HOP_MINUTES + SAME_NODE_TRANSFER_PENALTY,
-      );
+      // Cikini->Manggarai (4m) + Manggarai->Sudirman (6m) + 1 same-node transfer (5m) = 15m
+      expect(result.segments[1].minutes).toBe(4);
+      expect(result.segments[2].minutes).toBe(6 + SAME_NODE_TRANSFER_PENALTY);
+      expect(result.estimatedMinutes).toBe(4 + 6 + SAME_NODE_TRANSFER_PENALTY);
+      expect(result.totalCost).toBe(4 + 6 + SAME_NODE_TRANSFER_PENALTY);
+    });
+
+    it('falls back to DEFAULT_HOP_MINUTES when segmentMinutes is omitted on an edge', () => {
+      const customGraph: TopologyGraph = {
+        adjacency: new Map([
+          [
+            'cikini',
+            [
+              {
+                targetId: 'manggarai',
+                targetName: manggarai.name,
+                edgeType: 'LINE',
+                lineName: 'Bogor Line',
+              },
+            ],
+          ],
+          ['manggarai', []],
+        ]),
+        stationById: new Map([
+          ['cikini', cikini],
+          ['manggarai', manggarai],
+        ]),
+        stationByName: new Map([
+          [cikini.name.toLowerCase(), cikini],
+          [manggarai.name.toLowerCase(), manggarai],
+        ]),
+        stationLineIndices: new Map(),
+        sharedSegmentLines: new Map(),
+      };
+
+      const result = computeRouteFromGraph(customGraph, 'cikini', 'manggarai');
+      expect(result.segments[1].minutes).toBe(DEFAULT_HOP_MINUTES);
+      expect(result.estimatedMinutes).toBe(DEFAULT_HOP_MINUTES);
+    });
+
+    it('defines valid segmentMinutes matching stationNames.length - 1 on every track', () => {
+      for (const track of TRANSIT_TRACKS) {
+        expect(track.segmentMinutes.length).toBe(track.stationNames.length - 1);
+        for (const minutes of track.segmentMinutes) {
+          expect(Number.isInteger(minutes)).toBe(true);
+          expect(minutes).toBeGreaterThanOrEqual(2);
+          expect(minutes).toBeLessThanOrEqual(12);
+        }
+      }
     });
 
     it('uses manual TRANSFER_WALK directly between LRT Dukuh Atas BSI and MRT Dukuh Atas BNI without detouring via Sudirman', () => {
@@ -150,6 +197,39 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
       ]);
       expect(result.computedLineIds).toEqual(['Bogor Line']);
       expect(result.transferCount).toBe(0);
+      // Depok->Citayam (9m) + Citayam->Pondok Rajeg (5m) + Pondok Rajeg->Cibinong (6m) = 20m
+      expect(result.estimatedMinutes).toBe(20);
+    });
+
+    it('applies line-scoped LINE_BLOCKED penalty only to the blocked line at a hub', () => {
+      const graph = buildTopologyGraph(graphStations);
+      const blockedLines = new Map([['manggarai', new Set(['Bogor Line'])]]);
+
+      // Manggarai -> Duri on Soekarno-Hatta Line is unaffected by a Bogor Line block
+      const unaffected = computeRouteFromGraph(
+        graph,
+        'cikini',
+        'tebet',
+        new Set(),
+        new Set(),
+        new Map([['manggarai', new Set(['Cikarang Line'])]]),
+      );
+      expect(unaffected.usedBlockedStationIds).toEqual([]);
+      expect(unaffected.totalCost).toBe(unaffected.estimatedMinutes);
+
+      // Cikini -> Tebet on Bogor Line hits the Bogor Line block at Manggarai
+      const affected = computeRouteFromGraph(
+        graph,
+        'cikini',
+        'tebet',
+        new Set(),
+        new Set(),
+        blockedLines,
+      );
+      expect(affected.usedBlockedStationIds).toEqual(['manggarai']);
+      expect(affected.totalCost).toBe(
+        affected.estimatedMinutes + LINE_BLOCKED_PENALTY,
+      );
     });
   });
 
@@ -194,7 +274,7 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
 
       expect(saved.computedStationIds).toEqual(['cikini', 'manggarai', 'sudirman']);
       expect(saved.computedLineIds).toEqual(['Bogor Line', 'Cikarang Line']);
-      expect(saved.estimatedMinutes).toBe(11);
+      expect(saved.estimatedMinutes).toBe(15);
     });
 
     it('rejects saving a route with identical origin and destination', async () => {
@@ -250,6 +330,93 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
       expect(feed.matchedAlerts[0].id).toBe('card-hit');
       expect(feed.matchedAlerts[0].matchedRouteIds).toEqual(['route-1']);
       expect(feed.matchedAlerts[0].matchedRouteLabels).toEqual(['Morning Commute']);
+    });
+
+    it('filters LINE_SCOPED Personalized Feed alerts by affectedLines while keeping STATION_WIDE alerts', async () => {
+      mockPrisma.savedRoute.findMany.mockResolvedValueOnce([
+        {
+          id: 'route-1',
+          userId: 'user-1',
+          label: 'Bogor Ride',
+          originStationId: 'cikini',
+          destinationStationId: 'tebet',
+          computedStationIds: ['cikini', 'manggarai', 'tebet'],
+          computedLineIds: ['Bogor Line'],
+          estimatedMinutes: 8,
+          originStation: { id: 'cikini', name: 'Stasiun Cikini', lineNames: ['Bogor Line'] },
+          destinationStation: { id: 'tebet', name: 'Stasiun Tebet', lineNames: ['Bogor Line'] },
+        },
+      ]);
+
+      mockReportsService.getGlobalFeed.mockResolvedValueOnce([
+        {
+          id: 'card-other-line',
+          stationId: 'manggarai',
+          affectedStationIds: ['manggarai', 'sudirman'],
+          affectedLines: ['Cikarang Line'],
+          mergeScope: 'LINE_SCOPED',
+          title: 'Cikarang Line disruption at Manggarai',
+        },
+        {
+          id: 'card-station-wide',
+          stationId: 'manggarai',
+          affectedStationIds: ['manggarai'],
+          affectedLines: ['Cikarang Line'],
+          mergeScope: 'STATION_WIDE',
+          title: 'Station fire at Manggarai',
+        },
+        {
+          id: 'card-matching-line',
+          stationId: 'manggarai',
+          affectedStationIds: ['manggarai', 'tebet'],
+          affectedLines: ['Bogor Line'],
+          mergeScope: 'LINE_SCOPED',
+          title: 'Bogor Line disruption at Manggarai',
+        },
+      ]);
+
+      const feed = await service.getPersonalizedFeed('user-1');
+      expect(feed.totalMatchedAlerts).toBe(2);
+      expect(feed.matchedAlerts.map((a) => a.id)).toEqual([
+        'card-station-wide',
+        'card-matching-line',
+      ]);
+    });
+
+    it('computeLiveRoute scopes LINE_BLOCKED disruptions to affectedLines at hubs', async () => {
+      mockReportsService.getGlobalFeed.mockResolvedValueOnce([
+        {
+          id: 'card-bogor-block',
+          stationId: 'manggarai',
+          epicenterStationIds: ['manggarai'],
+          affectedLines: ['Bogor Line'],
+          mergeScope: 'LINE_SCOPED',
+          isStationClosed: false,
+          isSkippedOrClosed: false,
+          isLineBlocked: true,
+        },
+      ]);
+
+      const result = await service.computeLiveRoute('cikini', 'sudirman');
+      expect(result.usedBlockedStationIds).toEqual(['manggarai']);
+      expect(result.totalCost).toBe(result.estimatedMinutes + LINE_BLOCKED_PENALTY);
+
+      mockReportsService.getGlobalFeed.mockResolvedValueOnce([
+        {
+          id: 'card-cikarang-block',
+          stationId: 'manggarai',
+          epicenterStationIds: ['manggarai'],
+          affectedLines: ['Cikarang Line'],
+          mergeScope: 'LINE_SCOPED',
+          isStationClosed: false,
+          isSkippedOrClosed: false,
+          isLineBlocked: true,
+        },
+      ]);
+
+      const bogorOnly = await service.computeLiveRoute('cikini', 'tebet');
+      expect(bogorOnly.usedBlockedStationIds).toEqual([]);
+      expect(bogorOnly.totalCost).toBe(bogorOnly.estimatedMinutes);
     });
   });
 });

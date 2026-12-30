@@ -11,18 +11,24 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Header + Compact Simulator Status Strip -->
+    <!-- Single Compact Top Header Bar -->
     <header class="topbar">
       <div class="topbar-main">
         <div class="brand-greeting">
           <div class="logo-mark" aria-hidden="true">K</div>
           <div>
             <h1 class="greeting-title">Hello, <span id="user-display-name">Operator Alpha</span></h1>
-            <p class="greeting-sub">Monitor live disruptions, event merging, and commute routing across Jabodetabek</p>
+            <p class="greeting-sub">Komutin Simulation for backend purposes, feel free to experiment with it!</p>
           </div>
         </div>
 
         <div class="topbar-actions">
+          <div class="sim-controls" role="group" aria-label="Simulator controls">
+            <span class="badge badge-green" id="server-status-badge" title="Simulator API status">API Active</span>
+            <button type="button" class="btn btn-blue btn-sm" id="btn-refresh-feed">Reload</button>
+            <button type="button" class="btn btn-danger-outline btn-sm" id="btn-reset-all">Reset</button>
+          </div>
+
           <div class="points-pill" title="Active account contribution points">
             <svg class="star-svg" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
               <path fill="currentColor" stroke="#18181B" stroke-width="1.6" stroke-linejoin="round" d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5z"/>
@@ -42,31 +48,6 @@
             <span class="status-dot" id="system-status-dot"></span>
             <span id="system-status-text">NETWORK NORMAL</span>
           </div>
-        </div>
-      </div>
-
-      <!-- Compact Simulator Status Strip -->
-      <div class="status-strip" aria-label="Simulator Status">
-        <div class="status-strip-stats">
-          <span class="strip-label">Simulator Status</span>
-          <span class="badge badge-green" id="server-status-badge">API Active</span>
-          <span class="strip-chip">
-            <span class="strip-chip-key">API</span>
-            <span class="mono strip-chip-val" id="api-base-url">/</span>
-          </span>
-          <span class="strip-chip">
-            <span class="strip-chip-key">Stations</span>
-            <span class="mono strip-chip-val" id="stat-stations">0</span>
-          </span>
-          <span class="strip-chip">
-            <span class="strip-chip-key">Active Alerts</span>
-            <span class="badge badge-red mono" id="stat-alerts">0</span>
-          </span>
-        </div>
-
-        <div class="status-strip-actions">
-          <button type="button" class="btn btn-blue btn-sm" id="btn-refresh-feed">Reload Live Feed</button>
-          <button type="button" class="btn btn-danger-outline btn-sm" id="btn-reset-all">Reset Simulation Data</button>
         </div>
       </div>
     </header>
@@ -100,11 +81,6 @@
 
         <!-- Inspector Pane -->
         <div class="column-pane" id="pane-inspector">
-          <div class="nb-card inspector-header-card">
-            <span class="kv-key">Selected Station ID</span>
-            <span class="mono station-id-chip" id="inspector-station-id">None selected</span>
-          </div>
-
           <div id="inspector-body" class="inspector-stack">
             <div class="nb-card empty-state-card">
               <div class="empty-title">Select a Station</div>
@@ -168,7 +144,6 @@
         <section class="nb-card route-header-card">
           <div class="card-header-row compact-row">
             <h2 class="card-title">Commute Route</h2>
-            <span class="badge badge-blue mono">Dijkstra</span>
           </div>
           <p class="route-subtitle">Compute live reroutes, save frequent trips, and track alerts matching your corridor.</p>
         </section>

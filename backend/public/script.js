@@ -43,6 +43,7 @@ let animFrameId = null;
 let activeComputedRoute = null;
 let savedRoutes = [];
 let personalizedFeed = null;
+let selectedAlertRouteFilter = 'ALL';
 
 const BBOX = {
   minLon: 106.20,
@@ -199,7 +200,7 @@ function drawTracks() {
     ctx.lineCap = 'round';
 
     if (activeComputedRoute) {
-      ctx.globalAlpha = 0.42;
+      ctx.globalAlpha = 0.25;
     }
 
     // Subtle dark casing
@@ -316,23 +317,53 @@ function drawComputedRouteOverlay() {
     const p2 = worldToScreen(w2.x, w2.y);
 
     if (currSeg.edgeType === 'TRANSFER_WALK') {
+      // Soft halo for readability across dense hubs
       ctx.setLineDash([6, 4]);
-      ctx.strokeStyle = BRAND.ink;
+      ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 6.2;
       ctx.beginPath();
       ctx.moveTo(p1.x, p1.y);
       ctx.lineTo(p2.x, p2.y);
       ctx.stroke();
 
-      ctx.strokeStyle = BRAND.green;
-      ctx.lineWidth = 3.8;
+      // Distinct dashed charcoal transfer walk line (#52525B)
+      ctx.strokeStyle = '#52525B';
+      ctx.lineWidth = 3.2;
       ctx.beginPath();
       ctx.moveTo(p1.x, p1.y);
       ctx.lineTo(p2.x, p2.y);
       ctx.stroke();
       ctx.setLineDash([]);
+
+      // Compact distance badge at walk midpoint
+      if (currSeg.distanceMeters) {
+        const midX = (p1.x + p2.x) / 2;
+        const midY = (p1.y + p2.y) / 2;
+        const distText = `${Math.round(currSeg.distanceMeters)}m`;
+        ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
+        const tw = ctx.measureText(distText).width;
+        const padX = 5;
+        const bw = tw + padX * 2;
+        const bh = 15;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = '#52525B';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(midX - bw / 2, midY - bh / 2, bw, bh, 999);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#18181B';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(distText, midX, midY + 0.5);
+      }
     } else {
-      const segColor = closedSet.has(currSeg.stationId) ? BRAND.red : BRAND.blue;
+      const isClosedLeg =
+        closedSet.has(currSeg.stationId) && closedSet.has(prevSeg.stationId);
+      const segColor = isClosedLeg
+        ? BRAND.red
+        : getLineColor(currSeg.lineName, BRAND.blue);
       ctx.strokeStyle = BRAND.ink;
       ctx.lineWidth = 7;
       ctx.beginPath();
@@ -384,6 +415,34 @@ function drawStations() {
   const disruptionIds = new Set();
   const delayIds = new Set();
   const routeStationIds = new Set(activeComputedRoute?.computedStationIds || []);
+  const routeClosedIds = new Set(activeComputedRoute?.usedClosedStationIds || []);
+  const routeTransferIds = new Set();
+
+  if (activeComputedRoute && Array.isArray(activeComputedRoute.segments)) {
+    const segs = activeComputedRoute.segments;
+    for (let i = 1; i < segs.length; i++) {
+      const prevSeg = segs[i - 1];
+      const currSeg = segs[i];
+      if (currSeg.edgeType === 'TRANSFER_WALK') {
+        routeTransferIds.add(prevSeg.stationId);
+        routeTransferIds.add(currSeg.stationId);
+      } else if (
+        prevSeg.edgeType === 'LINE' &&
+        prevSeg.lineName &&
+        currSeg.lineName &&
+        prevSeg.lineName !== currSeg.lineName
+      ) {
+        routeTransferIds.add(prevSeg.stationId);
+      }
+    }
+  }
+
+  // Zoom-based label visibility (LOD) tiers matching map scale ranges:
+  // overview (< 1.05), medium (>= 1.05), close (>= 1.65), closest (>= 2.6)
+  const scale = transform.scale;
+  const isMediumZoom = scale >= 1.05;
+  const isCloseZoom = scale >= 1.65;
+  const isClosestZoom = scale >= 2.6;
 
   globalFeed.forEach((f) => {
     const ids = f.affectedStationIds?.length ? f.affectedStationIds : [f.stationId];
@@ -399,11 +458,13 @@ function drawStations() {
     const p = worldToScreen(w.x, w.y);
     if (p.x < -80 || p.x > canvas.width + 80 || p.y < -80 || p.y > canvas.height + 80) return;
 
-    const isDisrupted = disruptionIds.has(s.id);
+    const isDisrupted = disruptionIds.has(s.id) || routeClosedIds.has(s.id);
     const isDelay = !isDisrupted && delayIds.has(s.id);
     const isSelected = selectedStation?.id === s.id;
     const isHovered = hoveredStation?.id === s.id;
     const isOnRoute = routeStationIds.has(s.id);
+    const isRouteTransferHub =
+      isOnRoute && (routeTransferIds.has(s.id) || s.isTransitHub);
     const isRouteEndpoint =
       activeComputedRoute &&
       (s.id === activeComputedRoute.originStationId ||
@@ -436,8 +497,18 @@ function drawStations() {
       ctx.restore();
     }
 
+    const dimForRoute = Boolean(
+      activeComputedRoute &&
+        !isOnRoute &&
+        !isSelected &&
+        !isHovered &&
+        !isDisrupted &&
+        !isDelay
+    );
+
     if (!isRouteEndpoint) {
       ctx.save();
+      if (dimForRoute) ctx.globalAlpha = 0.25;
       ctx.beginPath();
       ctx.arc(p.x, p.y, isOnRoute ? radius + 0.8 : radius, 0, Math.PI * 2);
       ctx.fillStyle = isDisrupted
@@ -447,7 +518,7 @@ function drawStations() {
           : isSelected
             ? BRAND.blue
             : isOnRoute
-              ? '#DBEAFE'
+              ? '#FFFFFF'
               : s.isTransitHub
                 ? '#FFFBEB'
                 : '#FFFFFF';
@@ -458,20 +529,20 @@ function drawStations() {
       ctx.restore();
     }
 
-    const showLabel =
-      isSelected ||
-      isHovered ||
-      isDisrupted ||
-      isDelay ||
-      isRouteEndpoint ||
-      (isOnRoute && transform.scale > 0.85) ||
-      (s.isTransitHub && transform.scale > 0.72) ||
-      transform.scale > 1.3;
+    const alwaysShowLabel =
+      isSelected || isHovered || isDisrupted || isDelay || isRouteEndpoint;
+    const showLabel = activeComputedRoute
+      ? alwaysShowLabel ||
+        (isMediumZoom && isRouteTransferHub) ||
+        (isCloseZoom && isOnRoute) ||
+        isClosestZoom
+      : alwaysShowLabel || (isMediumZoom && s.isTransitHub) || isCloseZoom;
 
     if (showLabel) {
       const label = cleanStationLabel(s.name);
       const fontSize = Math.max(9.5, Math.min(11, 10 * Math.pow(transform.scale, 0.15)));
       ctx.save();
+      if (dimForRoute) ctx.globalAlpha = 0.25;
       ctx.font = `800 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
       const placeLeft = idx % 2 === 1 && !isSelected && !isRouteEndpoint;
       const offset = isRouteEndpoint ? 14 : radius + 7;
@@ -782,7 +853,6 @@ async function selectStation(station) {
   selectedStation = station;
   draw();
 
-  document.getElementById('inspector-station-id').textContent = station.id;
   const inspectorBody = document.getElementById('inspector-body');
   const dests = getDestinationOptions(station);
 
@@ -809,6 +879,16 @@ async function selectStation(station) {
   inspectorBody.innerHTML = `
     <section class="nb-card">
       <h3 class="station-name-title">${escapeHtml(station.name)}</h3>
+      <div class="station-id-row">
+        <span class="mono station-id-text" title="${escapeHtml(station.id)}">ID: ${escapeHtml(station.id)}</span>
+        <button type="button" class="copy-id-btn" id="btn-copy-station-id" title="Copy station ID" aria-label="Copy station ID">
+          <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="11" height="11" rx="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <span>Copy</span>
+        </button>
+      </div>
       <div class="tag-row">
         ${station.isTransitHub ? '<span class="badge badge-amber">Transit Hub</span>' : ''}
         ${lineTags}
@@ -947,6 +1027,19 @@ async function selectStation(station) {
       </div>
     </section>
   `;
+
+  // Copy Station ID button
+  const copyIdBtn = document.getElementById('btn-copy-station-id');
+  if (copyIdBtn) {
+    copyIdBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(station.id);
+        showToast(`Copied station ID: ${station.id}`);
+      } catch {
+        showToast(`Station ID: ${station.id}`);
+      }
+    });
+  }
 
   // Quick 1-Tap buttons
   document.getElementById('btn-quick-crowd').addEventListener('click', () =>
@@ -1413,12 +1506,10 @@ function bindAlertCardClicks(container, feedItems) {
 function renderGlobalFeed() {
   const list = document.getElementById('feed-card-list');
   const badge = document.getElementById('feed-count-badge');
-  const statAlerts = document.getElementById('stat-alerts');
   const statusDot = document.getElementById('system-status-dot');
   const statusText = document.getElementById('system-status-text');
 
   badge.textContent = String(globalFeed.length);
-  statAlerts.textContent = String(globalFeed.length);
 
   if (globalFeed.length > 0) {
     statusDot.classList.add('emergency');
@@ -1543,8 +1634,16 @@ function renderComputedRoute(route) {
 
   const segs = route.segments || [];
   const stops = Math.max(0, segs.length - 1);
+  const totalCost = typeof route.totalCost === 'number' ? route.totalCost : route.estimatedMinutes;
+  const penaltyCost = Math.max(0, totalCost - (route.estimatedMinutes || 0));
   const closedSet = new Set(route.usedClosedStationIds || []);
   const blockedSet = new Set(route.usedBlockedStationIds || []);
+  const stationNameById = (id) => {
+    const match = segs.find((s) => s.stationId === id) || stations.find((s) => s.id === id);
+    return match ? match.stationName : id;
+  };
+  const closedNames = Array.from(closedSet).map(stationNameById);
+  const blockedNames = Array.from(blockedSet).map(stationNameById);
   const lineBadges = (route.computedLineIds || [])
     .map(
       (line) => `
@@ -1558,10 +1657,10 @@ function renderComputedRoute(route) {
 
   const warningsHtml = [
     closedSet.size
-      ? `<div class="route-warning-box">Warning: No alternate detour found — path crosses closed station(s).</div>`
+      ? `<div class="route-warning-box">Warning: No detour found — path crosses closed station(s): ${escapeHtml(closedNames.join(', '))}.</div>`
       : '',
     !closedSet.size && blockedSet.size
-      ? `<div class="route-warning-box is-warn">Caution: Path passes through active line-blocked station(s).</div>`
+      ? `<div class="route-warning-box is-warn">Caution: Path uses blocked line segment at ${escapeHtml(blockedNames.join(', '))}.</div>`
       : '',
   ].join('');
 
@@ -1571,41 +1670,84 @@ function renderComputedRoute(route) {
       const isEnd = idx === segs.length - 1;
       const isWalk = seg.edgeType === 'TRANSFER_WALK';
       const isClosed = closedSet.has(seg.stationId);
-      const isBlocked = blockedSet.has(seg.stationId);
+      const isBlocked = !isClosed && blockedSet.has(seg.stationId);
       const nextSeg = segs[idx + 1];
-      const connectorColor = nextSeg
-        ? nextSeg.edgeType === 'TRANSFER_WALK'
-          ? BRAND.green
-          : getLineColor(nextSeg.lineName, BRAND.blue)
-        : BRAND.ink;
+      const isWalkToNext = Boolean(nextSeg && nextSeg.edgeType === 'TRANSFER_WALK');
+      // Place the Transfer pill on the hub station where you switch lines
+      // (matching drawStations() on the map), not on the arrival stop after it.
+      const isSameNodeTransfer = Boolean(
+        !isStart &&
+          !isEnd &&
+          seg.edgeType === 'LINE' &&
+          nextSeg &&
+          nextSeg.edgeType === 'LINE' &&
+          seg.lineName &&
+          nextSeg.lineName &&
+          seg.lineName !== nextSeg.lineName
+      );
+      const legLineName =
+        seg.edgeType === 'LINE'
+          ? seg.lineName
+          : nextSeg && nextSeg.edgeType === 'LINE'
+            ? nextSeg.lineName
+            : null;
+      const legColor = legLineName ? getLineColor(legLineName, BRAND.blue) : BRAND.ink;
+      const connectorColor = isWalkToNext
+        ? '#52525B'
+        : nextSeg && nextSeg.edgeType === 'LINE'
+          ? getLineColor(nextSeg.lineName, BRAND.blue)
+          : BRAND.ink;
 
       const dotClass = isClosed
         ? 'is-closed'
-        : isStart
-          ? 'is-start'
-          : isEnd
-            ? 'is-end'
-            : isWalk
-              ? 'is-walk'
-              : '';
+        : isBlocked
+          ? 'is-blocked'
+          : isStart
+            ? 'is-start'
+            : isEnd
+              ? 'is-end'
+              : isWalk
+                ? 'is-walk'
+                : isSameNodeTransfer
+                  ? 'is-transfer'
+                  : 'is-line';
+
+      const dotStyle =
+        !isClosed && !isBlocked && !isStart && !isEnd && !isWalk
+          ? ` style="border-color:${BRAND.ink};background:${legColor}"`
+          : '';
 
       let meta = '';
       if (isStart) {
         meta = 'Origin';
       } else if (isWalk) {
-        meta = `Transfer walk${seg.distanceMeters ? ` (${Math.round(seg.distanceMeters)}m)` : ''}`;
+        meta = 'Transfer walk';
+      } else if (isSameNodeTransfer) {
+        meta = `${seg.lineName} → ${nextSeg.lineName}`;
       } else {
         meta = seg.lineName || 'Rail';
       }
-      if (isClosed) meta += ' · CLOSED';
-      else if (isBlocked) meta += ' · BLOCKED';
+
+      const stepBadges = [
+        isWalk && seg.distanceMeters
+          ? `<span class="step-pill step-pill-walk mono">${Math.round(seg.distanceMeters)}m</span>`
+          : '',
+        isSameNodeTransfer ? '<span class="step-pill step-pill-transfer">Transfer</span>' : '',
+        isClosed ? '<span class="step-pill step-pill-closed">Closed</span>' : '',
+        isBlocked ? '<span class="step-pill step-pill-blocked">Blocked</span>' : '',
+      ]
+        .filter(Boolean)
+        .join('');
 
       return `
-        <div class="route-step ${isWalk ? 'is-walk' : ''}" style="--step-color:${connectorColor}" data-route-station-id="${escapeHtml(seg.stationId)}">
-          <span class="route-step-dot ${dotClass}" aria-hidden="true"></span>
+        <div class="route-step ${isWalkToNext ? 'has-walk-next' : ''} ${isWalk ? 'is-walk' : ''}" style="--step-color:${connectorColor}" data-route-station-id="${escapeHtml(seg.stationId)}">
+          <span class="route-step-dot ${dotClass}"${dotStyle} aria-hidden="true"></span>
           <div class="route-step-body">
             <div class="route-step-name">${escapeHtml(seg.stationName)}</div>
-            <div class="route-step-meta">${escapeHtml(meta)}</div>
+            <div class="route-step-meta">
+              <span>${escapeHtml(meta)}</span>
+              ${stepBadges}
+            </div>
           </div>
           <div class="route-step-min">${isStart ? '0m' : `+${seg.minutes}m`}</div>
         </div>
@@ -1637,6 +1779,7 @@ function renderComputedRoute(route) {
         </div>
       </div>
 
+      ${penaltyCost > 0 ? `<div class="route-penalty-note mono">Includes +${penaltyCost} disruption avoidance penalty (cost ${totalCost})</div>` : ''}
       ${warningsHtml}
       ${lineBadges ? `<div class="tag-row">${lineBadges}</div>` : ''}
       <div class="route-timeline">${timelineHtml}</div>
@@ -1731,11 +1874,19 @@ function renderSavedRoutes() {
     return;
   }
 
+  const alertCountByRouteId = new Map();
+  for (const item of personalizedFeed?.routes || []) {
+    if (item?.route?.id) {
+      alertCountByRouteId.set(item.route.id, item.alertCount || 0);
+    }
+  }
+
   list.innerHTML = savedRoutes
     .map((r) => {
       const originName = r.originStation?.name || r.originStationId;
       const destName = r.destinationStation?.name || r.destinationStationId;
       const title = r.label || `${cleanStationLabel(originName)} to ${cleanStationLabel(destName)}`;
+      const routeAlertCount = alertCountByRouteId.get(r.id) ?? 0;
       const lineTags = (r.computedLineIds || [])
         .map(
           (l) => `
@@ -1748,7 +1899,7 @@ function renderSavedRoutes() {
         .join('');
 
       return `
-        <article class="nb-card saved-route-card">
+        <article class="nb-card saved-route-card ${routeAlertCount ? 'has-alerts' : ''}">
           <div class="card-header-row compact-row">
             <h3 class="saved-route-title">${escapeHtml(title)}</h3>
             <span class="badge badge-cream mono">${r.estimatedMinutes}m</span>
@@ -1757,9 +1908,13 @@ function renderSavedRoutes() {
           <div class="tag-row">${lineTags}</div>
           <div class="meta-chips">
             <span class="meta-chip">${(r.computedStationIds || []).length} stations</span>
+            <span class="badge ${routeAlertCount ? 'badge-red' : 'badge-green'} mono">
+              ${routeAlertCount ? `${routeAlertCount} alert(s)` : 'Clear'}
+            </span>
           </div>
           <div class="saved-route-actions">
             <button type="button" class="btn btn-blue btn-sm" data-preview-origin="${escapeHtml(r.originStationId)}" data-preview-dest="${escapeHtml(r.destinationStationId)}">Preview Live</button>
+            ${routeAlertCount ? `<button type="button" class="btn btn-white btn-sm" data-view-route-alerts="${escapeHtml(r.id)}">Alerts</button>` : ''}
             <button type="button" class="btn btn-danger-outline btn-sm" data-delete-route="${escapeHtml(r.id)}">Delete</button>
           </div>
         </article>
@@ -1778,8 +1933,19 @@ function renderSavedRoutes() {
     });
   });
 
+  list.querySelectorAll('[data-view-route-alerts]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedAlertRouteFilter = btn.dataset.viewRouteAlerts;
+      renderPersonalizedFeed();
+      switchRouteTab('alerts');
+    });
+  });
+
   list.querySelectorAll('[data-delete-route]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      if (selectedAlertRouteFilter === btn.dataset.deleteRoute) {
+        selectedAlertRouteFilter = 'ALL';
+      }
       await deleteSavedRoute(btn.dataset.deleteRoute);
     });
   });
@@ -1810,7 +1976,12 @@ async function fetchPersonalizedFeed() {
     });
     if (!res.ok) throw new Error('Failed to load personalized feed');
     personalizedFeed = await res.json();
+    const validIds = new Set((personalizedFeed.routes || []).map((item) => item?.route?.id));
+    if (selectedAlertRouteFilter !== 'ALL' && !validIds.has(selectedAlertRouteFilter)) {
+      selectedAlertRouteFilter = 'ALL';
+    }
     renderPersonalizedFeed();
+    renderSavedRoutes();
   } catch (err) {
     console.error('Personalized feed error:', err);
   }
@@ -1821,9 +1992,10 @@ function renderPersonalizedFeed() {
   const container = document.getElementById('personalized-feed-list');
   if (!badge || !container) return;
 
-  const alerts = personalizedFeed?.matchedAlerts || [];
+  const allAlerts = personalizedFeed?.matchedAlerts || [];
+  const routeBreakdowns = personalizedFeed?.routes || [];
   const totalRoutes = personalizedFeed?.totalRoutes || 0;
-  badge.textContent = String(alerts.length);
+  badge.textContent = String(allAlerts.length);
 
   if (!totalRoutes) {
     container.innerHTML = `
@@ -1835,29 +2007,85 @@ function renderPersonalizedFeed() {
     return;
   }
 
+  const activeRouteItem =
+    selectedAlertRouteFilter === 'ALL'
+      ? null
+      : routeBreakdowns.find((item) => item?.route?.id === selectedAlertRouteFilter);
+  const displayedAlerts = activeRouteItem ? activeRouteItem.alerts || [] : allAlerts;
+
+  const routeFilterChipsHtml = routeBreakdowns
+    .map((item) => {
+      const r = item.route;
+      const lbl =
+        r.label ||
+        `${cleanStationLabel(r.originStation?.name || r.originStationId)} to ${cleanStationLabel(r.destinationStation?.name || r.destinationStationId)}`;
+      const isSelected = selectedAlertRouteFilter === r.id;
+      return `
+        <button
+          type="button"
+          class="route-filter-chip ${isSelected ? 'active' : ''}"
+          data-filter-route-id="${escapeHtml(r.id)}"
+        >
+          <span>${escapeHtml(lbl)}</span>
+          <span class="badge ${item.alertCount ? 'badge-red' : 'badge-green'} mono">${item.alertCount}</span>
+        </button>
+      `;
+    })
+    .join('');
+
   const summaryHtml = `
     <div class="nb-card personalized-summary-card">
-      <div>
-        <div class="card-title">Corridor Match</div>
-        <div class="empty-hint">${totalRoutes} saved route(s) monitored</div>
+      <div class="card-header-row compact-row">
+        <div>
+          <div class="card-title">Corridor Match</div>
+          <div class="empty-hint">${totalRoutes} route(s) · Line-scoped filtering</div>
+        </div>
+        <div class="summary-actions">
+          <span class="badge ${allAlerts.length ? 'badge-red' : 'badge-green'} mono">${allAlerts.length} alert(s)</span>
+          <button type="button" class="btn btn-white btn-sm" id="btn-refresh-personalized-feed">Refresh</button>
+        </div>
       </div>
-      <span class="badge ${alerts.length ? 'badge-red' : 'badge-green'} mono">${alerts.length} alert(s)</span>
+      <div class="route-filter-row">
+        <button
+          type="button"
+          class="route-filter-chip ${selectedAlertRouteFilter === 'ALL' ? 'active' : ''}"
+          data-filter-route-id="ALL"
+        >
+          <span>All Routes</span>
+          <span class="badge badge-cream mono">${allAlerts.length}</span>
+        </button>
+        ${routeFilterChipsHtml}
+      </div>
     </div>
   `;
 
-  if (!alerts.length) {
+  if (!displayedAlerts.length) {
     container.innerHTML = `
       ${summaryHtml}
       <div class="nb-card empty-state-card">
-        <div class="empty-title">Clear Commute</div>
-        <p class="empty-copy">None of the active disruptions overlap your saved routes right now.</p>
+        <div class="empty-title">${activeRouteItem ? 'Selected Route Clear' : 'Clear Commute'}</div>
+        <p class="empty-copy">${activeRouteItem ? 'No line-scoped or station-wide disruptions affect this route right now.' : 'None of the active disruptions overlap your saved routes right now.'}</p>
       </div>
     `;
-    return;
+  } else {
+    container.innerHTML = `${summaryHtml}${displayedAlerts.map((a) => renderAlertCardHtml(a, a.matchedRouteLabels)).join('')}`;
+    bindAlertCardClicks(container, displayedAlerts);
   }
 
-  container.innerHTML = `${summaryHtml}${alerts.map((a) => renderAlertCardHtml(a, a.matchedRouteLabels)).join('')}`;
-  bindAlertCardClicks(container, alerts);
+  const refreshBtn = document.getElementById('btn-refresh-personalized-feed');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', () => {
+      fetchPersonalizedFeed();
+      showToast('Personalized route alerts refreshed.');
+    });
+  }
+
+  container.querySelectorAll('[data-filter-route-id]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      selectedAlertRouteFilter = chip.dataset.filterRouteId;
+      renderPersonalizedFeed();
+    });
+  });
 }
 
 // Commute Route controls
@@ -2151,7 +2379,8 @@ async function refreshAll() {
 }
 
 async function init() {
-  document.getElementById('api-base-url').textContent = window.location.origin;
+  const statusBadge = document.getElementById('server-status-badge');
+  statusBadge.title = window.location.origin;
   resizeCanvas();
 
   try {
@@ -2173,7 +2402,7 @@ async function init() {
 
     if (stationsRes.ok) {
       stations = await stationsRes.json();
-      document.getElementById('stat-stations').textContent = String(stations.length);
+      statusBadge.title = `${window.location.origin} · ${stations.length} stations`;
       populateRouteSelects();
     }
 
@@ -2187,7 +2416,9 @@ async function init() {
     }, 3500);
     showToast(`Sandbox ready: ${stations.length} stations loaded.`);
   } catch (err) {
-    document.getElementById('server-status-badge').textContent = 'API Error';
+    statusBadge.textContent = 'API Error';
+    statusBadge.classList.remove('badge-green');
+    statusBadge.classList.add('badge-red');
     showToast(`Warning: ${err.message}`);
   }
 }

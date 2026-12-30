@@ -1,6 +1,6 @@
 /* Komutin Soft-Neobrutalist Design System — 3-Column Desktop Layout */
 :root {
-  --bg-cream: #FAF8F2;
+  --bg-cream: #F5F0E1;
   --surface: #FFFFFF;
   --surface-amber: #FFFBEB;
   --ink: #18181B;
@@ -245,58 +245,13 @@ body {
   background: var(--brand-red);
 }
 
-/* Compact Top Bar Status Strip */
-.status-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
-  background: var(--bg-cream);
-  border: var(--border-w) solid var(--ink);
-  border-radius: 13px;
-}
-
-.status-strip-stats {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.strip-label {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-}
-
-.strip-chip {
+.sim-controls {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  background: var(--surface);
-  border: var(--border-w) solid var(--ink);
-  border-radius: var(--radius-full);
-  font-size: 11px;
-}
-
-.strip-chip-key {
-  font-weight: 700;
-  color: var(--ink-muted);
-}
-
-.strip-chip-val {
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.status-strip-actions {
-  display: flex;
+  gap: 6px;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  padding-right: 9px;
+  border-right: var(--border-w) solid rgba(24, 24, 27, 0.14);
 }
 
 /* Main 3-Column Desktop Layout */
@@ -583,6 +538,8 @@ body {
   max-height: 185px;
   overflow-y: auto;
   margin-top: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(24, 24, 27, 0.28) transparent;
 }
 
 .search-results:empty {
@@ -750,9 +707,32 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  max-height: calc(100vh - 340px);
+  max-height: calc(100vh - 280px);
   overflow-y: auto;
   padding: 2px 5px 8px 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(24, 24, 27, 0.28) transparent;
+}
+
+.column-pane::-webkit-scrollbar,
+.search-results::-webkit-scrollbar {
+  width: 6px;
+}
+
+.column-pane::-webkit-scrollbar-track,
+.search-results::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.column-pane::-webkit-scrollbar-thumb,
+.search-results::-webkit-scrollbar-thumb {
+  background: rgba(24, 24, 27, 0.24);
+  border-radius: var(--radius-full);
+}
+
+.column-pane::-webkit-scrollbar-thumb:hover,
+.search-results::-webkit-scrollbar-thumb:hover {
+  background: rgba(24, 24, 27, 0.42);
 }
 
 /* Inspector Stack — explicit 16px gaps between Station Info, 1-Tap Report, Live Status, and Submit Report */
@@ -762,25 +742,50 @@ body {
   gap: 16px;
 }
 
-.inspector-header-card {
+.station-id-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 14px;
+  margin: 0 0 10px;
+  padding: 5px 8px;
+  background: var(--bg-cream);
+  border: 1.5px solid rgba(24, 24, 27, 0.18);
+  border-radius: 9px;
 }
 
-.station-id-chip {
-  font-size: 11px;
+.station-id-text {
+  font-size: 10.5px;
   font-weight: 700;
-  background: var(--bg-cream);
-  border: var(--border-w) solid var(--ink);
-  border-radius: 8px;
-  padding: 2px 7px;
-  max-width: 175px;
+  color: var(--ink-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+
+.copy-id-btn {
+  appearance: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 2px 7px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-full);
+  box-shadow: 1px 1px 0px var(--ink);
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.copy-id-btn:active {
+  transform: translate(1px, 1px);
+  box-shadow: none;
 }
 
 /* Quick 1-Tap Report Red Card */
@@ -1188,15 +1193,30 @@ body {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .route-kpi {
   background: var(--bg-cream);
   border: var(--border-w) solid var(--ink);
   border-radius: 12px;
-  padding: 8px;
+  padding: 8px 6px;
   text-align: center;
+}
+
+.route-kpi.is-warn {
+  background: #FEF3C7;
+}
+
+.route-kpi.is-danger {
+  background: var(--brand-red-soft);
+}
+
+.route-penalty-note {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 10px;
 }
 
 .route-kpi-val {
@@ -1250,16 +1270,17 @@ body {
 .route-step:not(:last-child)::before {
   content: '';
   position: absolute;
-  left: 8px;
+  left: 7.5px;
   top: 20px;
   bottom: -6px;
-  width: 2.5px;
+  width: 3px;
   background: var(--step-color, var(--ink));
 }
 
-.route-step.is-walk:not(:last-child)::before {
+.route-step.has-walk-next:not(:last-child)::before {
   background: transparent;
-  border-left: 2.5px dashed var(--brand-green);
+  width: 0;
+  border-left: 2.5px dashed #52525B;
 }
 
 .route-step-dot {
@@ -1281,12 +1302,20 @@ body {
 }
 
 .route-step-dot.is-walk {
-  background: var(--brand-green-soft);
-  border-color: var(--brand-green);
+  background: #F4F4F5;
+  border-color: #52525B;
 }
 
 .route-step-dot.is-closed {
   background: var(--brand-red);
+}
+
+.route-step-dot.is-blocked {
+  background: #F59E0B;
+}
+
+.route-step-dot.is-transfer {
+  background: var(--brand-blue);
 }
 
 .route-step-body {
@@ -1300,10 +1329,45 @@ body {
 }
 
 .route-step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
   font-size: 10.5px;
   font-weight: 600;
   color: var(--ink-muted);
-  margin-top: 1px;
+  margin-top: 2px;
+}
+
+.step-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-full);
+  padding: 1px 6px;
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ink);
+}
+
+.step-pill-transfer {
+  background: #DBEAFE;
+}
+
+.step-pill-walk {
+  background: #F4F4F5;
+  border-color: #52525B;
+  color: #18181B;
+}
+
+.step-pill-blocked {
+  background: #FEF3C7;
+}
+
+.step-pill-closed {
+  background: var(--brand-red-soft);
 }
 
 .route-step-min {
@@ -1317,6 +1381,10 @@ body {
 
 .saved-route-card {
   border-top: 6px solid var(--brand-green);
+}
+
+.saved-route-card.has-alerts {
+  border-top-color: var(--brand-red);
 }
 
 .saved-route-title {
@@ -1335,6 +1403,7 @@ body {
 
 .saved-route-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 10px;
@@ -1343,9 +1412,48 @@ body {
 .personalized-summary-card {
   border-top: 6px solid var(--brand-blue);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 10px;
+}
+
+.summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.route-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.route-filter-chip {
+  appearance: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--bg-cream);
+  color: var(--ink);
+  border: var(--border-w) solid var(--ink);
+  border-radius: var(--radius-full);
+  box-shadow: 2px 2px 0px var(--ink);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 800;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.route-filter-chip:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0px var(--ink);
+}
+
+.route-filter-chip.active {
+  background: var(--brand-blue);
+  color: #FFFFFF;
 }
 
 .matched-routes-row {

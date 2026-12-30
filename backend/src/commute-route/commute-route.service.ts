@@ -3,12 +3,17 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { ReportCategory, ReportStatus, ReportSubCategory } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ReportsService, MergedFeedCard } from '../reports/reports.service.js';
 import {
   TopologyGraph,
   buildTopologyGraph,
 } from '../stations/transit-graph.js';
+import {
+  TRANSIT_TRACKS,
+  getCanonicalTrackLine,
+} from '../stations/transit-tracks.js';
 import { CreateSavedRouteDto } from './dto/create-saved-route.dto.js';
 
 export const DEFAULT_HOP_MINUTES = 3;
@@ -18,24 +23,64 @@ export const WALK_SPEED_METERS_PER_MIN = 80;
 export const CLOSED_STATION_PENALTY = 1000;
 export const LINE_BLOCKED_PENALTY = 120;
 
+export type DelaySeverity = 'MINOR' | 'MEDIUM' | 'MAJOR';
+
+export const DELAY_PENALTY_MINUTES: Record<DelaySeverity, number> = {
+  MINOR: 3, // < 5 minutes
+  MEDIUM: 10, // 5 - 15 minutes
+  MAJOR: 15, // > 15 minutes
+};
+
+const DELAY_SEVERITY_RANK: Record<DelaySeverity, number> = {
+  MINOR: 1,
+  MEDIUM: 2,
+  MAJOR: 3,
+};
+
+export interface ActiveLineDelay {
+  stationId: string;
+  stationName: string;
+  lineName: string;
+  destinationStationId: string;
+  destinationStationName: string;
+  severity: DelaySeverity;
+  reportCount: number;
+}
+
+export interface AppliedDelay {
+  lineName: string;
+  severity: DelaySeverity;
+  penaltyMinutes: number;
+  reportStationId: string;
+  reportStationName: string;
+  destinationStationId: string;
+  destinationStationName: string;
+  reportCount: number;
+  directionMatched: boolean;
+}
+
 export interface RouteSegment {
   stationId: string;
   stationName: string;
   lineName: string | null;
   edgeType: 'START' | 'LINE' | 'TRANSFER_WALK';
   minutes: number;
+  delayMinutes?: number;
   distanceMeters?: number;
 }
 
 export interface ComputedRouteResult {
   originStationId: string;
   destinationStationId: string;
+  baseMinutes: number;
+  delayMinutes: number;
   estimatedMinutes: number;
   totalCost: number;
   transferCount: number;
   computedStationIds: string[];
   computedLineIds: string[];
   segments: RouteSegment[];
+  appliedDelays: AppliedDelay[];
   usedClosedStationIds: string[];
   usedBlockedStationIds: string[];
 }
@@ -44,18 +89,154 @@ interface DijkstraState {
   key: string;
   stationId: string;
   currentLine: string | null;
+  legDelayMinutes: number;
   cost: number;
   minutes: number;
+  delayMinutes: number;
   transfers: number;
 }
 
+function getTrackStationIds(
+  graph: TopologyGraph,
+  stationNames: string[],
+): (string | null)[] {
+  return stationNames.map(
+    (name) => graph.stationByName.get(name.trim().toLowerCase())?.id ?? null,
+  );
+}
+
 /**
- * Pure weighted Dijkstra over (stationId, currentLine) states.
+ * Checks whether a directed hop (fromStationId -> toStationId) on canonical `lineName`
+ * travels in the same direction as a DELAY reported at `fromStationId` toward `destStationId`.
+ *
+ * - Handles loops (e.g. Cikarang Line where Jatinegara appears twice) by checking every
+ *   matching adjacent occurrence on the track.
+ * - Handles branches sharing a canonical line (e.g. Bogor Line + Bogor Line (Nambo)) by
+ *   resolving the branch junction station when `destStationId` sits on a sibling track.
+ * - Falls back to true only if `destStationId` cannot be positioned on any track for that line.
+ */
+export function matchDelayDirection(
+  graph: TopologyGraph,
+  lineName: string,
+  fromStationId: string,
+  toStationId: string,
+  destStationId: string,
+): { matched: boolean; resolved: boolean } {
+  const canonicalTracks = TRANSIT_TRACKS.filter(
+    (t) => getCanonicalTrackLine(t) === lineName,
+  );
+  if (!canonicalTracks.length) {
+    return { matched: true, resolved: false };
+  }
+
+  let sawHopOnTrack = false;
+  let resolvedDest = false;
+
+  for (const track of canonicalTracks) {
+    const ids = getTrackStationIds(graph, track.stationNames);
+
+    // Find all occurrences of the directed hop (fromStationId -> toStationId) on this track
+    const hopOccurrences: Array<{ fromIdx: number; stepDir: 1 | -1 }> = [];
+    for (let i = 0; i < ids.length - 1; i++) {
+      if (ids[i] === fromStationId && ids[i + 1] === toStationId) {
+        hopOccurrences.push({ fromIdx: i, stepDir: 1 });
+      } else if (ids[i] === toStationId && ids[i + 1] === fromStationId) {
+        hopOccurrences.push({ fromIdx: i + 1, stepDir: -1 });
+      }
+    }
+    if (!hopOccurrences.length) continue;
+    sawHopOnTrack = true;
+
+    // Collect candidate destination indices on this track
+    const destIndices: number[] = [];
+    ids.forEach((id, idx) => {
+      if (id === destStationId) destIndices.push(idx);
+    });
+
+    // If destination lives on a sibling branch track of the same canonical line
+    // (e.g. Nambo on Bogor Line (Nambo)), locate the shared junction on this track.
+    if (!destIndices.length) {
+      for (const sibling of canonicalTracks) {
+        if (sibling === track) continue;
+        const siblingIds = getTrackStationIds(graph, sibling.stationNames);
+        if (!siblingIds.includes(destStationId)) continue;
+        const siblingSet = new Set(siblingIds.filter((id): id is string => Boolean(id)));
+        ids.forEach((id, idx) => {
+          if (id && siblingSet.has(id)) destIndices.push(idx);
+        });
+      }
+    }
+
+    if (!destIndices.length) continue;
+    resolvedDest = true;
+
+    for (const { fromIdx, stepDir } of hopOccurrences) {
+      // Pick the nearest occurrence of the destination relative to fromIdx
+      // (important on loops where the same terminus can appear at both ends).
+      let nearestDestIdx = destIndices[0];
+      let minDist = Math.abs(destIndices[0] - fromIdx);
+      for (let k = 1; k < destIndices.length; k++) {
+        const d = Math.abs(destIndices[k] - fromIdx);
+        if (d < minDist) {
+          minDist = d;
+          nearestDestIdx = destIndices[k];
+        }
+      }
+      if (nearestDestIdx === fromIdx) continue;
+      const delayDir = nearestDestIdx > fromIdx ? 1 : -1;
+      if (delayDir === stepDir) {
+        return { matched: true, resolved: true };
+      }
+    }
+  }
+
+  if (!sawHopOnTrack || !resolvedDest) {
+    return { matched: true, resolved: false };
+  }
+  return { matched: false, resolved: true };
+}
+
+function findWorstMatchingDelay(
+  graph: TopologyGraph,
+  delaysByStationLine: Map<string, ActiveLineDelay[]>,
+  fromStationId: string,
+  toStationId: string,
+  lineName: string,
+): { delay: ActiveLineDelay; directionMatched: boolean } | null {
+  const candidates = delaysByStationLine.get(`${fromStationId}::${lineName}`);
+  if (!candidates?.length) return null;
+
+  let best: { delay: ActiveLineDelay; directionMatched: boolean } | null = null;
+  for (const candidate of candidates) {
+    const dir = matchDelayDirection(
+      graph,
+      lineName,
+      fromStationId,
+      toStationId,
+      candidate.destinationStationId,
+    );
+    if (!dir.matched) continue;
+
+    if (
+      !best ||
+      DELAY_SEVERITY_RANK[candidate.severity] >
+        DELAY_SEVERITY_RANK[best.delay.severity]
+    ) {
+      best = { delay: candidate, directionMatched: dir.resolved };
+    }
+  }
+  return best;
+}
+
+/**
+ * Pure weighted Dijkstra over (stationId, currentLine, legDelayMinutes) states.
  * - Charges edge.segmentMinutes (falling back to DEFAULT_HOP_MINUTES) per LINE hop.
  * - Charges SAME_NODE_TRANSFER_PENALTY when switching lines at the same station
  *   (0 penalty when staying on a shared physical trunk segment).
  * - Charges walking minutes + CROSS_OPERATOR_TRANSFER_PENALTY on TRANSFER_WALK edges
  *   (and clears currentLine so boarding the target operator incurs no double penalty).
+ * - Charges active DELAY penalties once per line leg using the worst matching
+ *   severity along that leg's direction (MINOR: +3m, MEDIUM: +10m, MAJOR: +15m).
  * - Heavily penalizes active STATION_CLOSED / LINE_BLOCKED intermediate stations so
  *   routes automatically detour whenever an alternate path exists.
  */
@@ -66,6 +247,7 @@ export function computeRouteFromGraph(
   closedStationIds: Set<string> = new Set(),
   blockedStationIds: Set<string> = new Set(),
   blockedStationLines: Map<string, Set<string>> = new Map(),
+  activeDelays: ActiveLineDelay[] = [],
 ): ComputedRouteResult {
   const origin = graph.stationById.get(originStationId);
   const destination = graph.stationById.get(destinationStationId);
@@ -83,6 +265,8 @@ export function computeRouteFromGraph(
     return {
       originStationId,
       destinationStationId,
+      baseMinutes: 0,
+      delayMinutes: 0,
       estimatedMinutes: 0,
       totalCost: 0,
       transferCount: 0,
@@ -97,12 +281,22 @@ export function computeRouteFromGraph(
           minutes: 0,
         },
       ],
+      appliedDelays: [],
       usedClosedStationIds: [],
       usedBlockedStationIds: [],
     };
   }
 
-  const startKey = `${originStationId}::START`;
+  const delaysByStationLine = new Map<string, ActiveLineDelay[]>();
+  for (const delay of activeDelays) {
+    const key = `${delay.stationId}::${delay.lineName}`;
+    if (!delaysByStationLine.has(key)) {
+      delaysByStationLine.set(key, []);
+    }
+    delaysByStationLine.get(key)!.push(delay);
+  }
+
+  const startKey = `${originStationId}::START::0`;
   const dist = new Map<string, number>([[startKey, 0]]);
   const visited = new Set<string>();
   const prev = new Map<
@@ -112,6 +306,7 @@ export function computeRouteFromGraph(
       segment: RouteSegment;
       transfers: number;
       minutes: number;
+      delayMinutes: number;
       blockedStationId?: string;
     }
   >();
@@ -121,8 +316,10 @@ export function computeRouteFromGraph(
       key: startKey,
       stationId: originStationId,
       currentLine: null,
+      legDelayMinutes: 0,
       cost: 0,
       minutes: 0,
+      delayMinutes: 0,
       transfers: 0,
     },
   ];
@@ -158,6 +355,8 @@ export function computeRouteFromGraph(
       let stepPenalty = 0;
       let transferInc = 0;
       let nextLine: string | null = null;
+      let nextLegDelayMinutes = 0;
+      let delayDelta = 0;
 
       if (edge.edgeType === 'TRANSFER_WALK') {
         const walkMinutes = Math.max(
@@ -166,8 +365,9 @@ export function computeRouteFromGraph(
         );
         stepMinutes = walkMinutes + CROSS_OPERATOR_TRANSFER_PENALTY;
         transferInc = 1;
-        // Reset line so boarding the destination line doesn't double-charge a transfer
+        // Reset line & leg delay so boarding the destination line starts a fresh leg
         nextLine = null;
+        nextLegDelayMinutes = 0;
       } else {
         const edgeLine = edge.lineName ?? 'UNKNOWN';
         const sharedLines = graph.sharedSegmentLines.get(
@@ -178,6 +378,7 @@ export function computeRouteFromGraph(
           Boolean(curr.currentLine) &&
           Boolean(sharedLines?.has(curr.currentLine!));
 
+        const isNewLeg = !staysOnSharedTrunk && curr.currentLine !== edgeLine;
         if (staysOnSharedTrunk) {
           nextLine = curr.currentLine;
         } else {
@@ -188,6 +389,22 @@ export function computeRouteFromGraph(
           }
         }
         stepMinutes += edge.segmentMinutes ?? DEFAULT_HOP_MINUTES;
+
+        // One-time-per-leg directional DELAY penalty (charges worst severity delta)
+        const matchedDelay = findWorstMatchingDelay(
+          graph,
+          delaysByStationLine,
+          curr.stationId,
+          nextStationId,
+          edgeLine,
+        );
+        const edgeDelayMinutes = matchedDelay
+          ? DELAY_PENALTY_MINUTES[matchedDelay.delay.severity]
+          : 0;
+        const prevLegDelay = isNewLeg ? 0 : curr.legDelayMinutes;
+        nextLegDelayMinutes = Math.max(prevLegDelay, edgeDelayMinutes);
+        delayDelta = nextLegDelayMinutes - prevLegDelay;
+        stepMinutes += delayDelta;
       }
 
       // Disruption avoidance penalties on intermediate stations (line-scoped when available)
@@ -222,8 +439,9 @@ export function computeRouteFromGraph(
 
       const nextCost = curr.cost + stepMinutes + stepPenalty;
       const nextMinutes = curr.minutes + stepMinutes;
+      const nextDelayMinutes = curr.delayMinutes + delayDelta;
       const nextTransfers = curr.transfers + transferInc;
-      const nextKey = `${nextStationId}::${nextLine ?? 'WALK'}`;
+      const nextKey = `${nextStationId}::${nextLine ?? 'WALK'}::${nextLegDelayMinutes}`;
 
       if (!visited.has(nextKey) && nextCost < (dist.get(nextKey) ?? Infinity)) {
         dist.set(nextKey, nextCost);
@@ -231,6 +449,7 @@ export function computeRouteFromGraph(
           fromKey: curr.key,
           transfers: nextTransfers,
           minutes: nextMinutes,
+          delayMinutes: nextDelayMinutes,
           blockedStationId,
           segment: {
             stationId: nextStationId,
@@ -238,6 +457,7 @@ export function computeRouteFromGraph(
             lineName: edge.edgeType === 'LINE' ? nextLine : null,
             edgeType: edge.edgeType,
             minutes: stepMinutes,
+            ...(delayDelta > 0 ? { delayMinutes: delayDelta } : {}),
             ...(edge.distanceMeters !== undefined
               ? { distanceMeters: edge.distanceMeters }
               : {}),
@@ -247,8 +467,10 @@ export function computeRouteFromGraph(
           key: nextKey,
           stationId: nextStationId,
           currentLine: nextLine,
+          legDelayMinutes: nextLegDelayMinutes,
           cost: nextCost,
           minutes: nextMinutes,
+          delayMinutes: nextDelayMinutes,
           transfers: nextTransfers,
         });
       }
@@ -286,6 +508,60 @@ export function computeRouteFromGraph(
     ...segmentsReversed.reverse(),
   ];
 
+  // Collect one AppliedDelay entry per contiguous LINE leg that incurred a delay
+  const appliedDelays: AppliedDelay[] = [];
+  let activeLegLine: string | null = null;
+  let activeLegBest: { delay: ActiveLineDelay; directionMatched: boolean } | null = null;
+
+  const flushLegDelay = () => {
+    if (activeLegBest) {
+      appliedDelays.push({
+        lineName: activeLegBest.delay.lineName,
+        severity: activeLegBest.delay.severity,
+        penaltyMinutes: DELAY_PENALTY_MINUTES[activeLegBest.delay.severity],
+        reportStationId: activeLegBest.delay.stationId,
+        reportStationName: activeLegBest.delay.stationName,
+        destinationStationId: activeLegBest.delay.destinationStationId,
+        destinationStationName: activeLegBest.delay.destinationStationName,
+        reportCount: activeLegBest.delay.reportCount,
+        directionMatched: activeLegBest.directionMatched,
+      });
+    }
+    activeLegBest = null;
+  };
+
+  for (let i = 1; i < segments.length; i++) {
+    const fromSeg = segments[i - 1];
+    const toSeg = segments[i];
+    if (toSeg.edgeType !== 'LINE' || !toSeg.lineName) {
+      flushLegDelay();
+      activeLegLine = null;
+      continue;
+    }
+
+    if (toSeg.lineName !== activeLegLine) {
+      flushLegDelay();
+      activeLegLine = toSeg.lineName;
+    }
+
+    const match = findWorstMatchingDelay(
+      graph,
+      delaysByStationLine,
+      fromSeg.stationId,
+      toSeg.stationId,
+      toSeg.lineName,
+    );
+    if (
+      match &&
+      (!activeLegBest ||
+        DELAY_SEVERITY_RANK[match.delay.severity] >
+          DELAY_SEVERITY_RANK[activeLegBest.delay.severity])
+    ) {
+      activeLegBest = match;
+    }
+  }
+  flushLegDelay();
+
   const computedStationIds = segments.map((s) => s.stationId);
   const computedLineIds = Array.from(
     new Set(
@@ -305,12 +581,15 @@ export function computeRouteFromGraph(
   return {
     originStationId,
     destinationStationId,
+    baseMinutes: goalState.minutes - goalState.delayMinutes,
+    delayMinutes: goalState.delayMinutes,
     estimatedMinutes: goalState.minutes,
     totalCost: goalState.cost,
     transferCount: goalState.transfers,
     computedStationIds,
     computedLineIds,
     segments,
+    appliedDelays,
     usedClosedStationIds,
     usedBlockedStationIds,
   };
@@ -325,15 +604,30 @@ export class CommuteRouteService {
 
   /**
    * GET /routes/compute
-   * Computes optimal route factoring in active STATION_CLOSED / LINE_BLOCKED disruptions.
+   * Computes optimal route factoring in active STATION_CLOSED / LINE_BLOCKED disruptions
+   * and directional active DELAY reports (one-time-per-leg penalty).
    */
   async computeLiveRoute(
     originStationId: string,
     destinationStationId: string,
   ): Promise<ComputedRouteResult> {
-    const [stations, feed] = await Promise.all([
+    const now = new Date();
+    const [stations, feed, activeDelayGroups, liveStatuses] = await Promise.all([
       this.prisma.station.findMany(),
       this.reportsService.getGlobalFeed(),
+      this.prisma.disruptionReport.groupBy({
+        by: ['stationId', 'lineId', 'destinationStationId', 'subCategory'],
+        where: {
+          category: ReportCategory.DELAY,
+          status: ReportStatus.ACTIVE,
+          isResolution: false,
+          expiresAt: { gt: now },
+        },
+        _count: { _all: true },
+      }),
+      this.prisma.stationLiveStatus.findMany({
+        select: { stationId: true, delayState: true },
+      }),
     ]);
 
     const closedStationIds = new Set<string>();
@@ -359,6 +653,62 @@ export class CommuteRouteService {
     }
 
     const graph = buildTopologyGraph(stations);
+    const delayStateByStation = new Map<string, Record<string, any>>();
+    for (const ls of liveStatuses) {
+      delayStateByStation.set(
+        ls.stationId,
+        (ls.delayState as Record<string, any>) || {},
+      );
+    }
+
+    // Aggregate active DELAY groups by station + line + destination, keeping worst severity.
+    // Excludes entries cleared by resolution quorum (missing from StationLiveStatus.delayState).
+    const delayBuckets = new Map<string, ActiveLineDelay>();
+    for (const group of activeDelayGroups) {
+      if (!group.lineId || !group.destinationStationId) continue;
+
+      const rawDelays = delayStateByStation.get(group.stationId);
+      const delayKey = `${group.lineId}:${group.destinationStationId}`;
+      if (rawDelays && !rawDelays[delayKey]) continue;
+      const entry = rawDelays?.[delayKey];
+      if (entry?.expiresAt && new Date(entry.expiresAt) <= now) continue;
+
+      let severity: DelaySeverity | null = null;
+      if (group.subCategory === ReportSubCategory.MAJOR) {
+        severity = 'MAJOR';
+      } else if (group.subCategory === ReportSubCategory.MEDIUM) {
+        severity = 'MEDIUM';
+      } else if (group.subCategory === ReportSubCategory.MINOR) {
+        severity = 'MINOR';
+      }
+      if (!severity) continue;
+
+      const reportStation = graph.stationById.get(group.stationId);
+      const destStation = graph.stationById.get(group.destinationStationId);
+      if (!reportStation || !destStation) continue;
+
+      const bucketKey = `${group.stationId}:${group.lineId}:${group.destinationStationId}`;
+      const existing = delayBuckets.get(bucketKey);
+      const count = group._count?._all ?? 0;
+
+      if (!existing) {
+        delayBuckets.set(bucketKey, {
+          stationId: reportStation.id,
+          stationName: reportStation.name,
+          lineName: group.lineId,
+          destinationStationId: destStation.id,
+          destinationStationName: destStation.name,
+          severity,
+          reportCount: count,
+        });
+      } else {
+        existing.reportCount += count;
+        if (DELAY_SEVERITY_RANK[severity] > DELAY_SEVERITY_RANK[existing.severity]) {
+          existing.severity = severity;
+        }
+      }
+    }
+
     return computeRouteFromGraph(
       graph,
       originStationId,
@@ -366,6 +716,7 @@ export class CommuteRouteService {
       closedStationIds,
       blockedStationIds,
       blockedStationLines,
+      Array.from(delayBuckets.values()),
     );
   }
 

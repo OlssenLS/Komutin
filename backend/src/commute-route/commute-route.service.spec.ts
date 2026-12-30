@@ -1,12 +1,14 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Station, TransportType } from '@prisma/client';
+import { ReportSubCategory, Station, TransportType } from '@prisma/client';
 import {
   CommuteRouteService,
   computeRouteFromGraph,
   CLOSED_STATION_PENALTY,
   DEFAULT_HOP_MINUTES,
+  DELAY_PENALTY_MINUTES,
   LINE_BLOCKED_PENALTY,
   SAME_NODE_TRANSFER_PENALTY,
+  matchDelayDirection,
 } from './commute-route.service.js';
 import { buildTopologyGraph, TopologyGraph } from '../stations/transit-graph.js';
 import { TRANSIT_TRACKS } from '../stations/transit-tracks.js';
@@ -40,6 +42,21 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
   const citayam = makeStation({ id: 'citayam', name: 'Stasiun Citayam', isTransitHub: true, lineNames: ['Bogor Line'], latitude: -6.4488, longitude: 106.8024 });
   const pondokRajeg = makeStation({ id: 'pondok-rajeg', name: 'Stasiun Pondok Rajeg', lineNames: ['Bogor Line'], latitude: -6.4608, longitude: 106.8242 });
   const cibinong = makeStation({ id: 'cibinong', name: 'Stasiun Cibinong', lineNames: ['Bogor Line'], latitude: -6.4641, longitude: 106.8526 });
+  const kranji = makeStation({ id: 'kranji', name: 'Stasiun Kranji', lineNames: ['Cikarang Line'], latitude: -6.2244, longitude: 106.9794 });
+  const cakung = makeStation({ id: 'cakung', name: 'Stasiun Cakung', lineNames: ['Cikarang Line'], latitude: -6.2195, longitude: 106.9524 });
+  const kampungBandan = makeStation({ id: 'kampung-bandan', name: 'Stasiun Kampung Bandan', isTransitHub: true, lineNames: ['Cikarang Line', 'Tanjung Priok Line'], latitude: -6.1328, longitude: 106.8286 });
+  const bekasi = makeStation({ id: 'bekasi', name: 'Stasiun Bekasi', lineNames: ['Cikarang Line'], latitude: -6.2361, longitude: 106.9994 });
+  const matraman = makeStation({ id: 'matraman', name: 'Stasiun Matraman', lineNames: ['Cikarang Line'], latitude: -6.2121, longitude: 106.8602 });
+  const jatinegara = makeStation({ id: 'jatinegara', name: 'Stasiun Jatinegara', isTransitHub: true, lineNames: ['Cikarang Line'], latitude: -6.215, longitude: 106.8703 });
+  const klender = makeStation({ id: 'klender', name: 'Stasiun Klender', lineNames: ['Cikarang Line'], latitude: -6.2133, longitude: 106.8994 });
+  const buaran = makeStation({ id: 'buaran', name: 'Stasiun Buaran', lineNames: ['Cikarang Line'], latitude: -6.2155, longitude: 106.9234 });
+  const klenderBaru = makeStation({ id: 'klender-baru', name: 'Stasiun Klender Baru', lineNames: ['Cikarang Line'], latitude: -6.2179, longitude: 106.9392 });
+  const blokM = makeStation({ id: 'blok-m', name: 'Stasiun MRT Blok M BCA', isTransitHub: true, supportedTypes: [TransportType.MRT, TransportType.TRANSIT], lineNames: ['North South Line'], latitude: -6.2445, longitude: 106.7981 });
+  const mrtAsean = makeStation({ id: 'mrt-asean', name: 'Stasiun MRT ASEAN Headquarters', isTransitHub: true, supportedTypes: [TransportType.MRT, TransportType.TRANSIT], lineNames: ['North South Line'], latitude: -6.2386, longitude: 106.7984 });
+  const mrtSenayan = makeStation({ id: 'mrt-senayan', name: 'Stasiun MRT Senayan Mastercard', isTransitHub: true, supportedTypes: [TransportType.MRT, TransportType.TRANSIT], lineNames: ['North South Line'], latitude: -6.2267, longitude: 106.8025 });
+  const mrtIstora = makeStation({ id: 'mrt-istora', name: 'Stasiun MRT Istora Mandiri', isTransitHub: true, supportedTypes: [TransportType.MRT, TransportType.TRANSIT], lineNames: ['North South Line'], latitude: -6.223, longitude: 106.8074 });
+  const mrtBenhil = makeStation({ id: 'mrt-benhil', name: 'Stasiun MRT Bendungan Hilir', isTransitHub: true, supportedTypes: [TransportType.MRT, TransportType.TRANSIT], lineNames: ['North South Line'], latitude: -6.215, longitude: 106.8179 });
+  const mrtSetiabudi = makeStation({ id: 'mrt-setiabudi', name: 'Stasiun MRT Setiabudi Astra', isTransitHub: true, supportedTypes: [TransportType.MRT, TransportType.TRANSIT], lineNames: ['North South Line'], latitude: -6.2089, longitude: 106.8215 });
 
   const mrtDukuhAtas = makeStation({
     id: 'mrt-dukuh-atas',
@@ -80,7 +97,22 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
     citayam,
     pondokRajeg,
     cibinong,
+    kranji,
+    cakung,
+    klenderBaru,
+    buaran,
+    klender,
+    jatinegara,
+    matraman,
+    kampungBandan,
+    bekasi,
     mrtDukuhAtas,
+    mrtSetiabudi,
+    mrtBenhil,
+    mrtIstora,
+    mrtSenayan,
+    mrtAsean,
+    blokM,
     lrtDukuhAtas,
     lrtSetiabudi,
   ];
@@ -231,12 +263,106 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
         affected.estimatedMinutes + LINE_BLOCKED_PENALTY,
       );
     });
+
+    it('matches DELAY direction on Cikarang Line and ignores opposite direction', () => {
+      const graph = buildTopologyGraph(graphStations);
+
+      // Kranji -> Cakung heading toward Kampung Bandan matches
+      expect(
+        matchDelayDirection(graph, 'Cikarang Line', 'kranji', 'cakung', 'kampung-bandan'),
+      ).toEqual({ matched: true, resolved: true });
+
+      // Kranji -> Cakung with delay heading toward Bekasi (opposite) does NOT match
+      expect(
+        matchDelayDirection(graph, 'Cikarang Line', 'kranji', 'cakung', 'bekasi'),
+      ).toEqual({ matched: false, resolved: true });
+
+      // Reverse hop Cakung -> Kranji with delay heading toward Kampung Bandan does NOT match
+      expect(
+        matchDelayDirection(graph, 'Cikarang Line', 'cakung', 'kranji', 'kampung-bandan'),
+      ).toEqual({ matched: false, resolved: true });
+    });
+
+    it('applies one-time-per-leg DELAY penalty (worst severity) on Kranji -> MRT Blok M BCA', () => {
+      const graph = buildTopologyGraph(graphStations);
+      const baseline = computeRouteFromGraph(graph, 'kranji', 'blok-m');
+      expect(baseline.delayMinutes).toBe(0);
+      expect(baseline.baseMinutes).toBe(baseline.estimatedMinutes);
+      expect(baseline.appliedDelays).toEqual([]);
+
+      const withDelays = computeRouteFromGraph(
+        graph,
+        'kranji',
+        'blok-m',
+        new Set(),
+        new Set(),
+        new Map(),
+        [
+          {
+            stationId: 'kranji',
+            stationName: kranji.name,
+            lineName: 'Cikarang Line',
+            destinationStationId: 'kampung-bandan',
+            destinationStationName: kampungBandan.name,
+            severity: 'MINOR',
+            reportCount: 1,
+          },
+          {
+            stationId: 'cakung',
+            stationName: cakung.name,
+            lineName: 'Cikarang Line',
+            destinationStationId: 'kampung-bandan',
+            destinationStationName: kampungBandan.name,
+            severity: 'MAJOR',
+            reportCount: 1,
+          },
+          {
+            stationId: 'klender',
+            stationName: klender.name,
+            lineName: 'Cikarang Line',
+            destinationStationId: 'kampung-bandan',
+            destinationStationName: kampungBandan.name,
+            severity: 'MEDIUM',
+            reportCount: 1,
+          },
+          // Opposite direction delay must NOT apply
+          {
+            stationId: 'kranji',
+            stationName: kranji.name,
+            lineName: 'Cikarang Line',
+            destinationStationId: 'bekasi',
+            destinationStationName: bekasi.name,
+            severity: 'MAJOR',
+            reportCount: 2,
+          },
+        ],
+      );
+
+      expect(withDelays.baseMinutes).toBe(baseline.estimatedMinutes);
+      expect(withDelays.delayMinutes).toBe(DELAY_PENALTY_MINUTES.MAJOR);
+      expect(withDelays.estimatedMinutes).toBe(baseline.estimatedMinutes + 15);
+      expect(withDelays.appliedDelays).toHaveLength(1);
+      expect(withDelays.appliedDelays[0]).toMatchObject({
+        lineName: 'Cikarang Line',
+        severity: 'MAJOR',
+        penaltyMinutes: 15,
+        reportStationId: 'cakung',
+        destinationStationId: 'kampung-bandan',
+        directionMatched: true,
+      });
+    });
   });
 
   describe('CommuteRouteService CRUD & Personalized Feed', () => {
     const mockPrisma = {
       station: {
         findMany: vi.fn().mockResolvedValue(graphStations),
+      },
+      disruptionReport: {
+        groupBy: vi.fn().mockResolvedValue([]),
+      },
+      stationLiveStatus: {
+        findMany: vi.fn().mockResolvedValue([]),
       },
       savedRoute: {
         create: vi.fn(),
@@ -254,6 +380,8 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
     beforeEach(() => {
       vi.clearAllMocks();
       mockPrisma.station.findMany.mockResolvedValue(graphStations);
+      mockPrisma.disruptionReport.groupBy.mockResolvedValue([]);
+      mockPrisma.stationLiveStatus.findMany.mockResolvedValue([]);
       service = new CommuteRouteService(
         mockPrisma as unknown as PrismaService,
         mockReportsService as unknown as ReportsService,
@@ -417,6 +545,68 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
       const bogorOnly = await service.computeLiveRoute('cikini', 'tebet');
       expect(bogorOnly.usedBlockedStationIds).toEqual([]);
       expect(bogorOnly.totalCost).toBe(bogorOnly.estimatedMinutes);
+    });
+
+    it('computeLiveRoute queries active DELAY reports and adds +15m MAJOR penalty once per leg', async () => {
+      mockReportsService.getGlobalFeed.mockResolvedValueOnce([]);
+      mockPrisma.disruptionReport.groupBy.mockResolvedValueOnce([
+        {
+          stationId: 'kranji',
+          lineId: 'Cikarang Line',
+          destinationStationId: 'kampung-bandan',
+          subCategory: ReportSubCategory.MAJOR,
+          _count: { _all: 1 },
+        },
+      ]);
+      mockPrisma.stationLiveStatus.findMany.mockResolvedValueOnce([
+        {
+          stationId: 'kranji',
+          delayState: {
+            'Cikarang Line:kampung-bandan': {
+              majorCount: 1,
+              expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+            },
+          },
+        },
+      ]);
+
+      const result = await service.computeLiveRoute('kranji', 'blok-m');
+      expect(result.delayMinutes).toBe(15);
+      expect(result.estimatedMinutes).toBe(result.baseMinutes + 15);
+      expect(result.appliedDelays).toEqual([
+        expect.objectContaining({
+          lineName: 'Cikarang Line',
+          severity: 'MAJOR',
+          penaltyMinutes: 15,
+          reportStationId: 'kranji',
+          destinationStationId: 'kampung-bandan',
+          reportCount: 1,
+          directionMatched: true,
+        }),
+      ]);
+    });
+
+    it('computeLiveRoute ignores DELAY entries cleared by resolution quorum', async () => {
+      mockReportsService.getGlobalFeed.mockResolvedValueOnce([]);
+      mockPrisma.disruptionReport.groupBy.mockResolvedValueOnce([
+        {
+          stationId: 'kranji',
+          lineId: 'Cikarang Line',
+          destinationStationId: 'kampung-bandan',
+          subCategory: ReportSubCategory.MAJOR,
+          _count: { _all: 1 },
+        },
+      ]);
+      mockPrisma.stationLiveStatus.findMany.mockResolvedValueOnce([
+        {
+          stationId: 'kranji',
+          delayState: {}, // cleared by 3-vote resolution quorum
+        },
+      ]);
+
+      const result = await service.computeLiveRoute('kranji', 'blok-m');
+      expect(result.delayMinutes).toBe(0);
+      expect(result.appliedDelays).toEqual([]);
     });
   });
 });

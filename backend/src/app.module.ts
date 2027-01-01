@@ -6,6 +6,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { StationsModule } from './stations/stations.module.js';
 import { ReportsModule } from './reports/reports.module.js';
+import { CommuteRouteModule } from './commute-route/commute-route.module.js';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { ReportsModule } from './reports/reports.module.js';
     AuthModule,
     StationsModule,
     ReportsModule,
+    CommuteRouteModule,
   ],
   controllers: [AppController],
   providers: [AppService],

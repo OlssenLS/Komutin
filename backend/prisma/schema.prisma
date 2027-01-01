@@ -22,6 +22,7 @@ model User {
   updatedAt          DateTime @updatedAt
 
   reports            DisruptionReport[] @relation("ReportAuthor")
+  savedRoutes        SavedRoute[]
 
   @@map("users")
 }
@@ -105,6 +106,10 @@ model Station {
   reports            DisruptionReport[] @relation("StationReports")
   destinationReports DisruptionReport[] @relation("DestinationStationReports")
 
+  // Relations for saved commute routes
+  routeOrigins       SavedRoute[]       @relation("RouteOrigin")
+  routeDestinations  SavedRoute[]       @relation("RouteDestination")
+
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
 }
@@ -170,4 +175,26 @@ model DisruptionReport {
   @@index([userId, stationId, category, createdAt])
   @@index([stationId, category, status, expiresAt])
   @@map("disruption_reports")
+}
+
+model SavedRoute {
+  id                   String   @id @default(cuid())
+  userId               String
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label                String?  @db.VarChar(60)
+
+  originStationId      String
+  originStation        Station  @relation("RouteOrigin", fields: [originStationId], references: [id], onDelete: Cascade)
+  destinationStationId String
+  destinationStation   Station  @relation("RouteDestination", fields: [destinationStationId], references: [id], onDelete: Cascade)
+
+  computedStationIds   String[]
+  computedLineIds      String[]
+  estimatedMinutes     Int?
+
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([userId])
+  @@map("saved_routes")
 }

@@ -3,9 +3,18 @@ import {
   Station,
   StationLiveStatus,
   ReportCategory,
-  TransportType,
 } from '@prisma/client';
-import { TRANSIT_TRACKS } from '../stations/transit-tracks.js';
+import { TRANSIT_TRACKS, getCanonicalTrackLine } from '../stations/transit-tracks.js';
+import {
+  GraphEdge,
+  TopologyGraph,
+  buildTopologyGraph as buildSharedTopologyGraph,
+  calculateHaversineMeters,
+  getStationOperator,
+} from '../stations/transit-graph.js';
+
+export type { GraphEdge, TopologyGraph };
+export { calculateHaversineMeters, getStationOperator };
 
 export type FeedCardType =
   | 'SINGLE_STATION'
@@ -56,15 +65,6 @@ export interface MergedFeedCard {
   updatedAt: Date;
 }
 
-export interface GraphEdge {
-  targetId: string;
-  targetName: string;
-  edgeType: 'LINE' | 'TRANSFER_WALK';
-  lineName?: string;
-  isSharedTrackSegment?: boolean;
-  distanceMeters?: number;
-}
-
 export const CAUSAL_PRIORITY: Record<string, number> = {
   FIRE_HAZARD: 100,
   FLOOD_WEATHER: 90,
@@ -105,32 +105,6 @@ const RAIL_FAULT_SUBTYPES = new Set([
 
 export function getCauseLabel(subCategory: string): string {
   return CAUSE_LABELS[subCategory] || subCategory.replace(/_/g, ' ');
-}
-
-export function getStationOperator(station: Station): string {
-  const types = station.supportedTypes || [];
-  const primary = types.find((t) => t !== TransportType.TRANSIT);
-  if (primary) return primary;
-  return types[0] ?? 'UNKNOWN';
-}
-
-export function calculateHaversineMeters(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number,
-): number {
-  const R = 6371000;
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const rLat1 = toRad(lat1);
-  const rLat2 = toRad(lat2);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(rLat1) * Math.cos(rLat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c * 10) / 10;
 }
 
 export function deduplicateNotes(notes: (string | null | undefined)[]): string[] {
@@ -257,154 +231,10 @@ export class EventMergingService {
 
   /**
    * 1. Build the Directed Transit Graph G = (V, E_line ∪ E_transfer_walk)
-   *    - Marks physical segments shared by >= 2 tracks of the same operator with isSharedTrackSegment = true.
-   *    - Adds TRANSFER_WALK edges (<= 400m) only between stations that do not share a line track.
+   *    Delegates to shared buildTopologyGraph() in stations/transit-graph.ts.
    */
-  buildTopologyGraph(stations: Station[]): {
-    adjacency: Map<string, GraphEdge[]>;
-    stationById: Map<string, Station>;
-    stationByName: Map<string, Station>;
-    stationLineIndices: Map<string, Map<string, number>>;
-    sharedSegmentLines: Map<string, Set<string>>;
-  } {
-    const adjacency = new Map<string, GraphEdge[]>();
-    const stationById = new Map<string, Station>();
-    const stationByName = new Map<string, Station>();
-    const stationLineIndices = new Map<string, Map<string, number>>();
-    const segmentLinesMap = new Map<string, Set<string>>();
-
-    for (const s of stations) {
-      stationById.set(s.id, s);
-      stationByName.set(s.name.trim().toLowerCase(), s);
-      adjacency.set(s.id, []);
-    }
-
-    // Detect shared physical track segments (same directed station pair on >= 2 tracks)
-    for (const track of TRANSIT_TRACKS) {
-      const lineMap = new Map<string, number>();
-      track.stationNames.forEach((name, idx) => {
-        const key = name.trim().toLowerCase();
-        if (!lineMap.has(key)) {
-          lineMap.set(key, idx);
-        }
-      });
-      stationLineIndices.set(track.line, lineMap);
-
-      for (let i = 0; i < track.stationNames.length - 1; i++) {
-        const stA = stationByName.get(track.stationNames[i].trim().toLowerCase());
-        const stB = stationByName.get(track.stationNames[i + 1].trim().toLowerCase());
-        if (!stA || !stB || stA.id === stB.id) continue;
-
-        const opA = getStationOperator(stA);
-        const opB = getStationOperator(stB);
-        if (opA !== opB) continue;
-
-        const fwdKey = `${stA.id}->${stB.id}`;
-        const revKey = `${stB.id}->${stA.id}`;
-        if (!segmentLinesMap.has(fwdKey)) segmentLinesMap.set(fwdKey, new Set());
-        if (!segmentLinesMap.has(revKey)) segmentLinesMap.set(revKey, new Set());
-        segmentLinesMap.get(fwdKey)!.add(track.line);
-        segmentLinesMap.get(revKey)!.add(track.line);
-      }
-    }
-
-    const addEdge = (
-      fromId: string,
-      toId: string,
-      edgeType: 'LINE' | 'TRANSFER_WALK',
-      lineName?: string,
-      isSharedTrackSegment?: boolean,
-      distanceMeters?: number,
-    ) => {
-      const fromEdges = adjacency.get(fromId) || [];
-      const toStation = stationById.get(toId);
-      if (!toStation) return;
-
-      const exists = fromEdges.some(
-        (e) =>
-          e.targetId === toId &&
-          e.edgeType === edgeType &&
-          e.lineName === lineName,
-      );
-      if (!exists) {
-        fromEdges.push({
-          targetId: toId,
-          targetName: toStation.name,
-          edgeType,
-          lineName,
-          isSharedTrackSegment,
-          distanceMeters,
-        });
-        adjacency.set(fromId, fromEdges);
-      }
-    };
-
-    // 1a. Directed E_line edges
-    for (const track of TRANSIT_TRACKS) {
-      for (let i = 0; i < track.stationNames.length - 1; i++) {
-        const stA = stationByName.get(track.stationNames[i].trim().toLowerCase());
-        const stB = stationByName.get(track.stationNames[i + 1].trim().toLowerCase());
-        if (stA && stB && stA.id !== stB.id) {
-          const isShared = (segmentLinesMap.get(`${stA.id}->${stB.id}`)?.size || 0) > 1;
-          addEdge(stA.id, stB.id, 'LINE', track.line, isShared);
-          addEdge(stB.id, stA.id, 'LINE', track.line, isShared);
-        }
-      }
-    }
-
-    // 1b. TRANSFER_WALK edges (<= 400m between stations that do not share any line track)
-    const stationLineTracksMap = new Map<string, Set<string>>();
-    for (const track of TRANSIT_TRACKS) {
-      for (const name of track.stationNames) {
-        const key = name.trim().toLowerCase();
-        if (!stationLineTracksMap.has(key)) {
-          stationLineTracksMap.set(key, new Set());
-        }
-        stationLineTracksMap.get(key)!.add(track.line);
-      }
-    }
-
-    for (let i = 0; i < stations.length; i++) {
-      for (let j = i + 1; j < stations.length; j++) {
-        const u = stations[i];
-        const v = stations[j];
-
-        const uLines =
-          stationLineTracksMap.get(u.name.trim().toLowerCase()) ||
-          new Set(u.lineNames || []);
-        const vLines =
-          stationLineTracksMap.get(v.name.trim().toLowerCase()) ||
-          new Set(v.lineNames || []);
-
-        let sharesAnyLine = false;
-        for (const line of uLines) {
-          if (vLines.has(line)) {
-            sharesAnyLine = true;
-            break;
-          }
-        }
-        if (sharesAnyLine) continue;
-
-        const dist = calculateHaversineMeters(
-          u.latitude,
-          u.longitude,
-          v.latitude,
-          v.longitude,
-        );
-        if (dist <= 400) {
-          addEdge(u.id, v.id, 'TRANSFER_WALK', undefined, false, dist);
-          addEdge(v.id, u.id, 'TRANSFER_WALK', undefined, false, dist);
-        }
-      }
-    }
-
-    return {
-      adjacency,
-      stationById,
-      stationByName,
-      stationLineIndices,
-      sharedSegmentLines: segmentLinesMap,
-    };
+  buildTopologyGraph(stations: Station[]): TopologyGraph {
+    return buildSharedTopologyGraph(stations);
   }
 
   /**
@@ -869,7 +699,7 @@ export class EventMergingService {
             return st && getStationOperator(st) === eventOperator;
           });
           if (sameOp || cluster.some((n) => n.operator !== eventOperator)) {
-            affectedLinesSet.add(track.line);
+            affectedLinesSet.add(getCanonicalTrackLine(track));
           }
         }
       } else {
@@ -989,7 +819,7 @@ export class EventMergingService {
     const handledPass2Stations = new Set<string>();
 
     for (const track of TRANSIT_TRACKS) {
-      const lineName = track.line;
+      const lineName = getCanonicalTrackLine(track);
       let currentRun: Station[] = [];
 
       const flushRun = () => {

@@ -22,6 +22,128 @@ export const CROSS_OPERATOR_TRANSFER_PENALTY = 5;
 export const WALK_SPEED_METERS_PER_MIN = 80;
 export const CLOSED_STATION_PENALTY = 1000;
 export const LINE_BLOCKED_PENALTY = 120;
+const FACILITY_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day state expiry
+
+export type RouteStopRole = 'ORIGIN' | 'TRANSFER' | 'DESTINATION';
+
+export interface RouteCrowdAdvisory {
+  stationId: string;
+  stationName: string;
+  stopRole: RouteStopRole;
+  crowdLevel: 'HIGH' | 'VERY_HIGH';
+  isCrowdOverflow: boolean;
+  totalVotes: number;
+  breakdown: {
+    low: number;
+    medium: number;
+    high: number;
+    very_high: number;
+  };
+  updatedAt: string | null;
+}
+
+export interface PersonalizedCrowdAdvisory extends RouteCrowdAdvisory {
+  stopRoles: RouteStopRole[];
+  matchedRouteIds: string[];
+  matchedRouteLabels: string[];
+}
+
+export interface RouteFacilityAdvisory {
+  stationId: string;
+  stationName: string;
+  stopRole: RouteStopRole;
+  subCategory: string;
+  status: 'BROKEN';
+  reportCount: number;
+  resolvedCount: number;
+  topNote: string | null;
+  topNotes: string[];
+  lastReportedAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface PersonalizedFacilityAdvisory extends RouteFacilityAdvisory {
+  stopRoles: RouteStopRole[];
+  matchedRouteIds: string[];
+  matchedRouteLabels: string[];
+}
+
+function isFacilityEntryActive(entry: any, now: Date): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  if (entry.expiresAt) {
+    return new Date(entry.expiresAt) > now;
+  }
+  if (entry.lastReportedAt) {
+    return (
+      now.getTime() - new Date(entry.lastReportedAt).getTime() <=
+      FACILITY_STATE_TTL_MS
+    );
+  }
+  return false;
+}
+
+function computeRouteKeyStops(
+  graph: TopologyGraph,
+  originStationId: string,
+  destinationStationId: string,
+): Array<{ stationId: string; stationName: string; stopRole: RouteStopRole }> {
+  const result: Array<{
+    stationId: string;
+    stationName: string;
+    stopRole: RouteStopRole;
+  }> = [];
+  const seen = new Set<string>();
+  const pushStop = (
+    stationId: string,
+    stationName: string,
+    stopRole: RouteStopRole,
+  ) => {
+    if (seen.has(stationId)) return;
+    seen.add(stationId);
+    result.push({ stationId, stationName, stopRole });
+  };
+
+  try {
+    const computed = computeRouteFromGraph(
+      graph,
+      originStationId,
+      destinationStationId,
+    );
+    const segs = computed.segments;
+    if (!segs.length) return result;
+
+    pushStop(segs[0].stationId, segs[0].stationName, 'ORIGIN');
+
+    for (let i = 1; i < segs.length; i++) {
+      const prevSeg = segs[i - 1];
+      const currSeg = segs[i];
+      if (currSeg.edgeType === 'TRANSFER_WALK') {
+        pushStop(prevSeg.stationId, prevSeg.stationName, 'TRANSFER');
+        if (i < segs.length - 1) {
+          pushStop(currSeg.stationId, currSeg.stationName, 'TRANSFER');
+        }
+      } else if (
+        prevSeg.edgeType === 'LINE' &&
+        currSeg.edgeType === 'LINE' &&
+        prevSeg.lineName &&
+        currSeg.lineName &&
+        prevSeg.lineName !== currSeg.lineName
+      ) {
+        pushStop(prevSeg.stationId, prevSeg.stationName, 'TRANSFER');
+      }
+    }
+
+    const last = segs[segs.length - 1];
+    pushStop(last.stationId, last.stationName, 'DESTINATION');
+  } catch {
+    const origin = graph.stationById.get(originStationId);
+    const dest = graph.stationById.get(destinationStationId);
+    if (origin) pushStop(origin.id, origin.name, 'ORIGIN');
+    if (dest) pushStop(dest.id, dest.name, 'DESTINATION');
+  }
+
+  return result;
+}
 
 export type DelaySeverity = 'MINOR' | 'MEDIUM' | 'MAJOR';
 
@@ -794,18 +916,161 @@ export class CommuteRouteService {
 
   /**
    * GET /routes/feed/personalized
-   * Matches active Global Feed cards where affectedStationIds overlaps computedStationIds.
+   * Matches active Global Feed cards (line-scoped when applicable) plus active
+   * HIGH/VERY_HIGH CROWD warnings and confirmed BROKEN FACILITY outages at the
+   * commuter's key stop stations (origin, transfer hubs, and destination).
    */
   async getPersonalizedFeed(userId: string) {
-    const [routes, globalFeed] = await Promise.all([
+    const now = new Date();
+    const [routes, globalFeed, allStations] = await Promise.all([
       this.getSavedRoutes(userId),
       this.reportsService.getGlobalFeed(),
+      this.prisma.station.findMany(),
     ]);
+
+    const graph = buildTopologyGraph(allStations);
+
+    // Precompute key stop stations (origin, transfer hubs, destination) per saved route
+    const keyStopsByRouteId = new Map<
+      string,
+      Array<{ stationId: string; stationName: string; stopRole: RouteStopRole }>
+    >();
+    const allKeyStopIds = new Set<string>();
+
+    for (const route of routes) {
+      const stops = computeRouteKeyStops(
+        graph,
+        route.originStationId,
+        route.destinationStationId,
+      );
+      keyStopsByRouteId.set(route.id, stops);
+      stops.forEach((s) => allKeyStopIds.add(s.stationId));
+    }
+
+    const keyStopIdList = Array.from(allKeyStopIds);
+    const [activeCrowdGroups, keyLiveStatuses] = keyStopIdList.length
+      ? await Promise.all([
+          this.prisma.disruptionReport.groupBy({
+            by: ['stationId', 'subCategory'],
+            where: {
+              stationId: { in: keyStopIdList },
+              category: ReportCategory.CROWD,
+              status: ReportStatus.ACTIVE,
+              isResolution: false,
+              expiresAt: { gt: now },
+            },
+            _count: { _all: true },
+            _max: { updatedAt: true },
+          }),
+          this.prisma.stationLiveStatus.findMany({
+            where: { stationId: { in: keyStopIdList } },
+            select: {
+              stationId: true,
+              crowdState: true,
+              facilityState: true,
+            },
+          }),
+        ])
+      : [[], []];
+
+    const liveStatusByStationId = new Map<
+      string,
+      { crowdState: Record<string, any>; facilityState: Record<string, any> }
+    >();
+    for (const ls of keyLiveStatuses) {
+      liveStatusByStationId.set(ls.stationId, {
+        crowdState: (ls.crowdState as Record<string, any>) || {},
+        facilityState: (ls.facilityState as Record<string, any>) || {},
+      });
+    }
+
+    // Build rolling crowd summaries per key stop station (same logic as StationsService)
+    const crowdCountsByStation = new Map<
+      string,
+      {
+        low: number;
+        medium: number;
+        high: number;
+        very_high: number;
+        updatedAt: Date | null;
+      }
+    >();
+    for (const group of activeCrowdGroups) {
+      const current = crowdCountsByStation.get(group.stationId) || {
+        low: 0,
+        medium: 0,
+        high: 0,
+        very_high: 0,
+        updatedAt: null,
+      };
+      const count = group._count?._all ?? 0;
+      if (group.subCategory === ReportSubCategory.LOW) current.low += count;
+      else if (group.subCategory === ReportSubCategory.NORMAL) current.medium += count;
+      else if (group.subCategory === ReportSubCategory.HIGH) current.high += count;
+      else if (group.subCategory === ReportSubCategory.VERY_HIGH) current.very_high += count;
+
+      const maxDate = group._max?.updatedAt ? new Date(group._max.updatedAt) : null;
+      if (maxDate && (!current.updatedAt || maxDate > current.updatedAt)) {
+        current.updatedAt = maxDate;
+      }
+      crowdCountsByStation.set(group.stationId, current);
+    }
+
+    const crowdAlertByStation = new Map<
+      string,
+      Omit<RouteCrowdAdvisory, 'stationName' | 'stopRole'>
+    >();
+    for (const [stationId, counts] of crowdCountsByStation.entries()) {
+      const totalVotes =
+        counts.low + counts.medium + counts.high + counts.very_high;
+      if (totalVotes === 0) continue;
+
+      const isCrowdOverflow = (counts.high + counts.very_high) / totalVotes >= 0.8;
+      let level: ReportSubCategory = ReportSubCategory.NORMAL;
+      if (
+        counts.very_high > 0 &&
+        counts.very_high >= counts.high &&
+        counts.very_high >= counts.medium &&
+        counts.very_high >= counts.low
+      ) {
+        level = ReportSubCategory.VERY_HIGH;
+      } else if (counts.high > counts.medium && counts.high > counts.low) {
+        level = ReportSubCategory.HIGH;
+      } else if (counts.low > counts.medium && counts.low > counts.high) {
+        level = ReportSubCategory.LOW;
+      }
+      if (isCrowdOverflow) {
+        level = ReportSubCategory.VERY_HIGH;
+      }
+
+      if (level !== ReportSubCategory.HIGH && level !== ReportSubCategory.VERY_HIGH) {
+        continue;
+      }
+
+      const rawCrowd = liveStatusByStationId.get(stationId)?.crowdState;
+      crowdAlertByStation.set(stationId, {
+        stationId,
+        crowdLevel: level,
+        isCrowdOverflow,
+        totalVotes,
+        breakdown: {
+          low: counts.low,
+          medium: counts.medium,
+          high: counts.high,
+          very_high: counts.very_high,
+        },
+        updatedAt: counts.updatedAt
+          ? counts.updatedAt.toISOString()
+          : (rawCrowd?.updatedAt ?? null),
+      });
+    }
 
     const matchedByCardId = new Map<
       string,
       MergedFeedCard & { matchedRouteIds: string[]; matchedRouteLabels: string[] }
     >();
+    const crowdAdvisoryByStation = new Map<string, PersonalizedCrowdAdvisory>();
+    const facilityAdvisoryByKey = new Map<string, PersonalizedFacilityAdvisory>();
 
     const routeBreakdown = routes.map((route) => {
       const stationSet = new Set(route.computedStationIds);
@@ -846,18 +1111,104 @@ export class CommuteRouteService {
         }
       }
 
+      const keyStops = keyStopsByRouteId.get(route.id) || [];
+      const routeCrowdAdvisories: RouteCrowdAdvisory[] = [];
+      const routeFacilityAdvisories: RouteFacilityAdvisory[] = [];
+
+      for (const stop of keyStops) {
+        const crowdInfo = crowdAlertByStation.get(stop.stationId);
+        if (crowdInfo) {
+          const advisory: RouteCrowdAdvisory = {
+            ...crowdInfo,
+            stationName: stop.stationName,
+            stopRole: stop.stopRole,
+          };
+          routeCrowdAdvisories.push(advisory);
+
+          const existingCrowd = crowdAdvisoryByStation.get(stop.stationId);
+          if (existingCrowd) {
+            if (!existingCrowd.stopRoles.includes(stop.stopRole)) {
+              existingCrowd.stopRoles.push(stop.stopRole);
+            }
+            existingCrowd.matchedRouteIds.push(route.id);
+            existingCrowd.matchedRouteLabels.push(routeLabel);
+          } else {
+            crowdAdvisoryByStation.set(stop.stationId, {
+              ...advisory,
+              stopRoles: [stop.stopRole],
+              matchedRouteIds: [route.id],
+              matchedRouteLabels: [routeLabel],
+            });
+          }
+        }
+
+        const rawFacilities =
+          liveStatusByStationId.get(stop.stationId)?.facilityState || {};
+        for (const [subCategory, val] of Object.entries(rawFacilities)) {
+          if (!isFacilityEntryActive(val, now)) continue;
+          if (val?.status !== 'BROKEN') continue;
+
+          const topNotes = Array.isArray(val.topNotes)
+            ? val.topNotes
+            : val.topNote
+              ? [val.topNote]
+              : [];
+
+          const advisory: RouteFacilityAdvisory = {
+            stationId: stop.stationId,
+            stationName: stop.stationName,
+            stopRole: stop.stopRole,
+            subCategory: val.subCategory || subCategory,
+            status: 'BROKEN',
+            reportCount: Number(val.reportCount) || 0,
+            resolvedCount: Number(val.resolvedCount) || 0,
+            topNote: topNotes[0] ?? null,
+            topNotes,
+            lastReportedAt: val.lastReportedAt ?? null,
+            expiresAt: val.expiresAt ?? null,
+          };
+          routeFacilityAdvisories.push(advisory);
+
+          const facKey = `${stop.stationId}:${advisory.subCategory}`;
+          const existingFac = facilityAdvisoryByKey.get(facKey);
+          if (existingFac) {
+            if (!existingFac.stopRoles.includes(stop.stopRole)) {
+              existingFac.stopRoles.push(stop.stopRole);
+            }
+            existingFac.matchedRouteIds.push(route.id);
+            existingFac.matchedRouteLabels.push(routeLabel);
+          } else {
+            facilityAdvisoryByKey.set(facKey, {
+              ...advisory,
+              stopRoles: [stop.stopRole],
+              matchedRouteIds: [route.id],
+              matchedRouteLabels: [routeLabel],
+            });
+          }
+        }
+      }
+
       return {
         route,
+        keyStopStationIds: keyStops.map((s) => s.stationId),
         alertCount: alerts.length,
         alerts,
+        crowdAdvisories: routeCrowdAdvisories,
+        facilityAdvisories: routeFacilityAdvisories,
       };
     });
 
     const matchedAlerts = Array.from(matchedByCardId.values());
+    const crowdAdvisories = Array.from(crowdAdvisoryByStation.values());
+    const facilityAdvisories = Array.from(facilityAdvisoryByKey.values());
     return {
       totalRoutes: routes.length,
       totalMatchedAlerts: matchedAlerts.length,
+      totalCrowdAdvisories: crowdAdvisories.length,
+      totalFacilityAdvisories: facilityAdvisories.length,
       matchedAlerts,
+      crowdAdvisories,
+      facilityAdvisories,
       routes: routeBreakdown,
     };
   }

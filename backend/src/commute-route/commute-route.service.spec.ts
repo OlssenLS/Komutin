@@ -608,5 +608,125 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
       expect(result.delayMinutes).toBe(0);
       expect(result.appliedDelays).toEqual([]);
     });
+
+    it('getPersonalizedFeed returns HIGH/VERY_HIGH crowd and confirmed BROKEN facility advisories for key stop stations', async () => {
+      mockPrisma.savedRoute.findMany.mockResolvedValueOnce([
+        {
+          id: 'route-1',
+          userId: 'user-1',
+          label: 'Office Commute',
+          originStationId: 'cikini',
+          destinationStationId: 'sudirman',
+          computedStationIds: ['cikini', 'manggarai', 'sudirman'],
+          computedLineIds: ['Bogor Line', 'Cikarang Line'],
+          estimatedMinutes: 15,
+          originStation: { id: 'cikini', name: 'Stasiun Cikini', lineNames: ['Bogor Line'] },
+          destinationStation: { id: 'sudirman', name: 'Stasiun Sudirman', lineNames: ['Cikarang Line'] },
+        },
+      ]);
+      mockReportsService.getGlobalFeed.mockResolvedValueOnce([]);
+
+      // Key stops for Cikini -> Manggarai (transfer) -> Sudirman
+      mockPrisma.disruptionReport.groupBy.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai',
+          subCategory: ReportSubCategory.HIGH,
+          _count: { _all: 4 },
+          _max: { updatedAt: new Date('2026-12-30T10:00:00Z') },
+        },
+        {
+          stationId: 'cikini',
+          subCategory: ReportSubCategory.LOW,
+          _count: { _all: 2 },
+          _max: { updatedAt: new Date('2026-12-30T10:00:00Z') },
+        },
+      ]);
+
+      const future = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      mockPrisma.stationLiveStatus.findMany.mockResolvedValueOnce([
+        {
+          stationId: 'manggarai',
+          crowdState: {},
+          facilityState: {
+            ESCALATOR: {
+              subCategory: 'ESCALATOR',
+              status: 'BROKEN',
+              reportCount: 3,
+              resolvedCount: 0,
+              topNotes: ['Peron 6 escalator stopped'],
+              expiresAt: future,
+            },
+            LIFT: {
+              subCategory: 'LIFT',
+              status: 'PENDING_QUORUM', // must be ignored (not confirmed)
+              reportCount: 1,
+              resolvedCount: 0,
+              expiresAt: future,
+            },
+          },
+        },
+      ]);
+
+      const feed = await service.getPersonalizedFeed('user-1');
+
+      expect(feed.routes[0].keyStopStationIds).toEqual([
+        'cikini',
+        'manggarai',
+        'sudirman',
+      ]);
+      expect(feed.totalCrowdAdvisories).toBe(1);
+      expect(feed.crowdAdvisories[0]).toMatchObject({
+        stationId: 'manggarai',
+        stopRole: 'TRANSFER',
+        stopRoles: ['TRANSFER'],
+        crowdLevel: 'VERY_HIGH', // 4/4 >= 80% overflow
+        isCrowdOverflow: true,
+        totalVotes: 4,
+        matchedRouteIds: ['route-1'],
+      });
+      expect(feed.totalFacilityAdvisories).toBe(1);
+      expect(feed.facilityAdvisories[0]).toMatchObject({
+        stationId: 'manggarai',
+        stopRole: 'TRANSFER',
+        subCategory: 'ESCALATOR',
+        status: 'BROKEN',
+        reportCount: 3,
+        topNote: 'Peron 6 escalator stopped',
+        matchedRouteIds: ['route-1'],
+      });
+    });
+
+    it('getPersonalizedFeed excludes pass-through stations from crowd/facility advisories', async () => {
+      mockPrisma.savedRoute.findMany.mockResolvedValueOnce([
+        {
+          id: 'route-1',
+          userId: 'user-1',
+          label: 'Bogor Direct',
+          originStationId: 'cikini',
+          destinationStationId: 'tebet',
+          computedStationIds: ['cikini', 'manggarai', 'tebet'],
+          computedLineIds: ['Bogor Line'],
+          estimatedMinutes: 8,
+          originStation: { id: 'cikini', name: 'Stasiun Cikini', lineNames: ['Bogor Line'] },
+          destinationStation: { id: 'tebet', name: 'Stasiun Tebet', lineNames: ['Bogor Line'] },
+        },
+      ]);
+      mockReportsService.getGlobalFeed.mockResolvedValueOnce([]);
+      mockPrisma.disruptionReport.groupBy.mockResolvedValueOnce([]);
+      mockPrisma.stationLiveStatus.findMany.mockResolvedValueOnce([]);
+
+      const feed = await service.getPersonalizedFeed('user-1');
+
+      // Direct ride Cikini -> Manggarai -> Tebet on Bogor Line:
+      // Manggarai is pass-through (no transfer), so only origin & destination are queried.
+      expect(feed.routes[0].keyStopStationIds).toEqual(['cikini', 'tebet']);
+      expect(mockPrisma.stationLiveStatus.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { stationId: { in: ['cikini', 'tebet'] } },
+        }),
+      );
+      expect(feed.totalCrowdAdvisories).toBe(0);
+      expect(feed.totalFacilityAdvisories).toBe(0);
+    });
   });
 });

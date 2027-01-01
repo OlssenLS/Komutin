@@ -1,4 +1,13 @@
-import { IsEnum, IsNotEmpty, IsNumber, IsString, Max, Min } from 'class-validator';
+import {
+  IsEnum,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import { ReportCategory } from '@prisma/client';
 
@@ -11,6 +20,11 @@ export class ResolveIssueDto {
   @IsString()
   @IsNotEmpty()
   targetKey: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  note?: string;
 
   @IsNumber()
   @Min(-90)

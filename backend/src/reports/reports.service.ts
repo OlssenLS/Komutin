@@ -6,6 +6,12 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StationsService } from '../stations/stations.service.js';
 import { lockStationLiveStatus } from '../stations/station-live-status.lock.js';
+import {
+  REPORT_TTL_MAP,
+  FACILITY_STATE_TTL_MS,
+  isFacilityActive,
+  pruneExpiredStateEntries,
+} from '../stations/station-live-status.utils.js';
 import { EventMergingService, MergedFeedCard, FeedCardType } from './event-merging.service.js';
 import {
   CreateReportDto,
@@ -93,15 +99,6 @@ export function getDisruptionDefaults(
 export type DisruptionAlertCard = MergedFeedCard;
 export type { MergedFeedCard, FeedCardType };
 
-const TTL_MAP: Record<ReportCategory, number> = {
-  [ReportCategory.CROWD]: 15 * 60 * 1000,
-  [ReportCategory.DELAY]: 45 * 60 * 1000,
-  [ReportCategory.FACILITY]: 2 * 60 * 60 * 1000, // Per-user anti-spam cooldown
-  [ReportCategory.DISRUPTION]: 2 * 60 * 60 * 1000,
-};
-
-const FACILITY_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day state expiry
-
 function getCrowdBucket(
   subCategory: ReportSubCategory,
 ): 'low' | 'medium' | 'high' | 'very_high' {
@@ -153,9 +150,13 @@ export function formatSubCategoryHeadline(
 
 function normalizeLineToken(value: string): string {
   return value
+    .trim()
     .toLowerCase()
-    .replace(/^(krl|mrt|lrt|tj)-/i, '')
-    .replace(/\s+/g, '-');
+    .replace(/^(krl|mrt|lrt|tj|lrtjkt|lrtjbk)[-\s]+/i, '')
+    .replace(/[\s_-]+line$/i, '')
+    .replace(/[\s_]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
 }
 
 function findMatchingStationLine(
@@ -163,15 +164,11 @@ function findMatchingStationLine(
   stationLines: string[],
 ): string | null {
   const cleanInput = normalizeLineToken(lineInput);
+  if (!cleanInput) {
+    return null;
+  }
   return (
-    stationLines.find((l) => {
-      const cleanLine = normalizeLineToken(l);
-      return (
-        cleanLine === cleanInput ||
-        cleanLine.includes(cleanInput) ||
-        cleanInput.includes(cleanLine)
-      );
-    }) ?? null
+    stationLines.find((l) => normalizeLineToken(l) === cleanInput) ?? null
   );
 }
 
@@ -330,14 +327,10 @@ export class ReportsService {
             return false;
           }
 
-          // If entry specifies lineName and user supplied a line, ensure the line matches as well
+          // If entry specifies lineName and user supplied a line, ensure the line matches strictly
           if (d?.lineName) {
             const cleanDestLine = normalizeLineToken(d.lineName);
-            return (
-              cleanInput === cleanDestLine ||
-              cleanInput.includes(cleanDestLine) ||
-              cleanDestLine.includes(cleanInput)
-            );
+            return Boolean(cleanInput) && cleanInput === cleanDestLine;
           }
 
           return true;
@@ -352,7 +345,7 @@ export class ReportsService {
     }
 
     const now = new Date();
-    const cooldownMs = TTL_MAP[dto.category];
+    const cooldownMs = REPORT_TTL_MAP[dto.category];
     const stateTtlMs =
       dto.category === ReportCategory.FACILITY
         ? FACILITY_STATE_TTL_MS
@@ -497,6 +490,11 @@ export class ReportsService {
       const facilityState = (liveStatus?.facilityState as Record<string, any>) || {};
       const disruptionState = (liveStatus?.disruptionState as Record<string, any>) || {};
 
+      // Prune expired JSON keys on write to prevent unbounded state bloat
+      pruneExpiredStateEntries(delayState, now);
+      pruneExpiredStateEntries(facilityState, now, FACILITY_STATE_TTL_MS);
+      pruneExpiredStateEntries(disruptionState, now);
+
       if (dto.category === ReportCategory.CROWD) {
         const bucket = getCrowdBucket(dto.subCategory);
         crowdState[bucket] = (Number(crowdState[bucket]) || 0) + 1;
@@ -538,14 +536,7 @@ export class ReportsService {
       } else if (dto.category === ReportCategory.FACILITY) {
         const facilityKey = dto.subCategory;
         const existingFacility = facilityState[facilityKey];
-        const isExistingActive =
-          existingFacility &&
-          (existingFacility.expiresAt
-            ? new Date(existingFacility.expiresAt) > now
-            : existingFacility.lastReportedAt
-              ? now.getTime() - new Date(existingFacility.lastReportedAt).getTime() <=
-                FACILITY_STATE_TTL_MS
-              : false);
+        const isExistingActive = isFacilityActive(existingFacility, now);
 
         const currentFacility = isExistingActive
           ? existingFacility

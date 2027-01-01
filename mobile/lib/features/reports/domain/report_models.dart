@@ -2,12 +2,24 @@ enum ReportCategory {
   crowd('CROWD', 'Crowd Density'),
   delay('DELAY', 'Schedule Delay'),
   facility('FACILITY', 'Facility Outage'),
-  disruption('DISRUPTION', 'Critical Disruption'),
-  event('EVENT', 'Public Event');
+  disruption('DISRUPTION', 'Critical Disruption');
 
   final String value;
   final String label;
   const ReportCategory(this.value, this.label);
+
+  String get defaultSubCategory {
+    switch (this) {
+      case ReportCategory.crowd:
+        return 'NORMAL';
+      case ReportCategory.delay:
+        return 'MINOR';
+      case ReportCategory.facility:
+        return 'ESCALATOR';
+      case ReportCategory.disruption:
+        return 'OTHERS';
+    }
+  }
 
   static ReportCategory fromString(String value) {
     return ReportCategory.values.firstWhere(
@@ -17,43 +29,9 @@ enum ReportCategory {
   }
 }
 
-enum DelayImpact {
-  singleVehicle('SINGLE_VEHICLE', 'Single Train'),
-  stationOnly('STATION_ONLY', 'Station Only'),
-  lineSection('LINE_SECTION', 'Line Section'),
-  entireLine('ENTIRE_LINE', 'Entire Line');
-
-  final String value;
-  final String label;
-  const DelayImpact(this.value, this.label);
-
-  static DelayImpact fromString(String value) {
-    return DelayImpact.values.firstWhere(
-      (e) => e.value.toUpperCase() == value.toUpperCase(),
-      orElse: () => DelayImpact.stationOnly,
-    );
-  }
-}
-
-enum TrackDirectionScope {
-  directional('DIRECTIONAL', 'Specific Direction'),
-  bothWays('BOTH_WAYS', 'Both Directions');
-
-  final String value;
-  final String label;
-  const TrackDirectionScope(this.value, this.label);
-
-  static TrackDirectionScope fromString(String value) {
-    return TrackDirectionScope.values.firstWhere(
-      (e) => e.value.toUpperCase() == value.toUpperCase(),
-      orElse: () => TrackDirectionScope.directional,
-    );
-  }
-}
-
 enum ReportStatus {
+  pendingQuorum('PENDING_QUORUM'),
   active('ACTIVE'),
-  verified('VERIFIED'),
   resolved('RESOLVED'),
   expired('EXPIRED');
 
@@ -62,7 +40,6 @@ enum ReportStatus {
 
   static ReportStatus fromString(String value) {
     final normalized = value.toUpperCase();
-    if (normalized == 'NEW') return ReportStatus.active;
     return ReportStatus.values.firstWhere(
       (e) => e.value.toUpperCase() == normalized,
       orElse: () => ReportStatus.active,
@@ -71,109 +48,118 @@ enum ReportStatus {
 }
 
 class CreateReportRequest {
-  final String? stationId;
-  final double? userLatitude;
-  final double? userLongitude;
-  final String title;
+  final String stationId;
   final ReportCategory category;
-  final String? subCategory;
-  final DelayImpact? impactLevel;
-  final TrackDirectionScope? trackScope;
+  final String subCategory;
+  final double userLatitude;
+  final double userLongitude;
+  final String? lineName;
+  final String? lineId;
   final String? destinationStationId;
-  final String? destinationLabel;
-  final String? description;
+  final String? subType;
+  final bool? isSkippedOrClosed;
+  final bool? isStationClosed;
+  final bool? isLineBlocked;
+  final String? note;
 
   const CreateReportRequest({
-    this.stationId,
-    this.userLatitude,
-    this.userLongitude,
-    required this.title,
+    required this.stationId,
     required this.category,
-    this.subCategory,
-    this.impactLevel,
-    this.trackScope,
+    required this.subCategory,
+    required this.userLatitude,
+    required this.userLongitude,
+    this.lineName,
+    this.lineId,
     this.destinationStationId,
-    this.destinationLabel,
-    this.description,
+    this.subType,
+    this.isSkippedOrClosed,
+    this.isStationClosed,
+    this.isLineBlocked,
+    this.note,
   });
 
   Map<String, dynamic> toJson() {
     final map = <String, dynamic>{
-      'title': title,
+      'stationId': stationId,
       'category': category.value,
+      'subCategory': subCategory,
+      'userLatitude': userLatitude,
+      'userLongitude': userLongitude,
     };
-    if (stationId != null) map['stationId'] = stationId;
-    if (userLatitude != null) map['userLatitude'] = userLatitude;
-    if (userLongitude != null) map['userLongitude'] = userLongitude;
-    if (subCategory != null) map['subCategory'] = subCategory;
-    if (impactLevel != null) map['impactLevel'] = impactLevel!.value;
-    if (trackScope != null) map['trackScope'] = trackScope!.value;
+    if (lineName != null) map['lineName'] = lineName;
+    if (lineId != null) map['lineId'] = lineId;
     if (destinationStationId != null) {
       map['destinationStationId'] = destinationStationId;
     }
-    if (destinationLabel != null) map['destinationLabel'] = destinationLabel;
-    if (description != null) map['description'] = description;
+    if (subType != null) map['subType'] = subType;
+    if (isSkippedOrClosed != null) {
+      map['isSkippedOrClosed'] = isSkippedOrClosed;
+    }
+    if (isStationClosed != null) map['isStationClosed'] = isStationClosed;
+    if (isLineBlocked != null) map['isLineBlocked'] = isLineBlocked;
+    if (note != null && note!.trim().isNotEmpty) {
+      map['note'] = note!.trim();
+    }
     return map;
+  }
+}
+
+class CreateReportResponseDto {
+  final String status;
+  final DisruptionReportDto report;
+
+  const CreateReportResponseDto({
+    required this.status,
+    required this.report,
+  });
+
+  factory CreateReportResponseDto.fromJson(Map<String, dynamic> json) {
+    final reportJson = json['report'] is Map<String, dynamic>
+        ? json['report'] as Map<String, dynamic>
+        : json;
+    return CreateReportResponseDto(
+      status: json['status'] as String? ?? 'SUCCESS',
+      report: DisruptionReportDto.fromJson(reportJson),
+    );
   }
 }
 
 class DisruptionReportDto {
   final String id;
   final String stationId;
-  final String userId;
-  final String title;
   final ReportCategory category;
-  final String? subCategory;
+  final String subCategory;
+  final String? subType;
   final ReportStatus status;
-  final DelayImpact? impactLevel;
-  final TrackDirectionScope? trackScope;
-  final String? destinationLabel;
-  final String? description;
-  final int upvoteCount;
+  final String? lineId;
+  final String? destinationStationId;
+  final bool isSkippedOrClosed;
+  final bool? isLineBlocked;
+  final bool isResolution;
+  final String? note;
+  final DateTime? expiresAt;
   final DateTime createdAt;
+  final DateTime? updatedAt;
   final String? stationName;
-  final bool userHasUpvoted;
 
   const DisruptionReportDto({
     required this.id,
     required this.stationId,
-    required this.userId,
-    required this.title,
     required this.category,
-    this.subCategory,
+    required this.subCategory,
+    this.subType,
     required this.status,
-    this.impactLevel,
-    this.trackScope,
-    this.destinationLabel,
-    this.description,
-    required this.upvoteCount,
+    this.lineId,
+    this.destinationStationId,
+    this.isSkippedOrClosed = false,
+    this.isLineBlocked,
+    this.isResolution = false,
+    this.note,
+    this.expiresAt,
     required this.createdAt,
+    this.updatedAt,
     this.stationName,
-    this.userHasUpvoted = false,
   });
-
-  DisruptionReportDto copyWith({
-    int? upvoteCount,
-    bool? userHasUpvoted,
-  }) {
-    return DisruptionReportDto(
-      id: id,
-      stationId: stationId,
-      userId: userId,
-      title: title,
-      category: category,
-      subCategory: subCategory,
-      status: status,
-      impactLevel: impactLevel,
-      trackScope: trackScope,
-      destinationLabel: destinationLabel,
-      description: description,
-      upvoteCount: upvoteCount ?? this.upvoteCount,
-      createdAt: createdAt,
-      stationName: stationName,
-      userHasUpvoted: userHasUpvoted ?? this.userHasUpvoted,
-    );
-  }
 
   factory DisruptionReportDto.fromJson(Map<String, dynamic> json) {
     String? resolvedStationName;
@@ -186,58 +172,143 @@ class DisruptionReportDto {
     return DisruptionReportDto(
       id: json['id'] as String,
       stationId: json['stationId'] as String? ?? '',
-      userId: json['userId'] as String? ?? '',
-      title: json['title'] as String,
       category: ReportCategory.fromString(json['category'] as String),
-      subCategory: json['subCategory'] as String?,
+      subCategory: json['subCategory'] as String? ?? '',
+      subType: json['subType'] as String?,
       status: json['status'] != null
           ? ReportStatus.fromString(json['status'] as String)
           : ReportStatus.active,
-      impactLevel: json['impactLevel'] != null
-          ? DelayImpact.fromString(json['impactLevel'] as String)
+      lineId: json['lineId'] as String?,
+      destinationStationId: json['destinationStationId'] as String?,
+      isSkippedOrClosed: json['isSkippedOrClosed'] as bool? ?? false,
+      isLineBlocked: json['isLineBlocked'] as bool?,
+      isResolution: json['isResolution'] as bool? ?? false,
+      note: json['note'] as String?,
+      expiresAt: json['expiresAt'] != null
+          ? DateTime.parse(json['expiresAt'] as String)
           : null,
-      trackScope: json['trackScope'] != null
-          ? TrackDirectionScope.fromString(json['trackScope'] as String)
-          : null,
-      destinationLabel: json['destinationLabel'] as String?,
-      description: json['description'] as String?,
-      upvoteCount: (json['upvoteCount'] as num?)?.toInt() ?? 0,
       createdAt: json['createdAt'] != null
           ? DateTime.parse(json['createdAt'] as String)
           : DateTime.now(),
+      updatedAt: json['updatedAt'] != null
+          ? DateTime.parse(json['updatedAt'] as String)
+          : null,
       stationName: resolvedStationName,
     );
   }
 }
 
-class LiveDisruptionFeedDto {
-  final List<DisruptionReportDto> globalDisruptions;
-  final List<DisruptionReportDto> lineDelays;
-  final List<DisruptionReportDto> crowdStatus;
-  final List<DisruptionReportDto> reports;
+class FeedCardVotesDto {
+  final int upvotes;
+  final int downvotes;
+  final int netScore;
 
-  const LiveDisruptionFeedDto({
-    this.globalDisruptions = const [],
-    this.lineDelays = const [],
-    this.crowdStatus = const [],
-    this.reports = const [],
+  const FeedCardVotesDto({
+    this.upvotes = 0,
+    this.downvotes = 0,
+    this.netScore = 0,
   });
 
-  factory LiveDisruptionFeedDto.fromJson(Map<String, dynamic> json) {
-    List<DisruptionReportDto> parseList(dynamic list) {
-      if (list is List) {
-        return list
-            .map((e) => DisruptionReportDto.fromJson(e as Map<String, dynamic>))
-            .toList();
+  factory FeedCardVotesDto.fromJson(Map<String, dynamic> json) {
+    return FeedCardVotesDto(
+      upvotes: (json['upvotes'] as num?)?.toInt() ?? 0,
+      downvotes: (json['downvotes'] as num?)?.toInt() ?? 0,
+      netScore: (json['netScore'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class FeedCardDto {
+  final String id;
+  final String type;
+  final String primarySubCategory;
+  final String title;
+  final ReportCategory category;
+  final String subCategory;
+  final String operator;
+  final String stationId;
+  final String stationName;
+  final List<String> affectedStationIds;
+  final List<String> affectedStationNames;
+  final List<String> affectedLines;
+  final int totalReports;
+  final FeedCardVotesDto votes;
+  final bool isStationClosed;
+  final bool isLineBlocked;
+  final String? downstreamImpact;
+  final String? crowdImpact;
+  final String? topNote;
+  final List<String> topNotes;
+  final ReportStatus status;
+  final DateTime? updatedAt;
+
+  const FeedCardDto({
+    required this.id,
+    required this.type,
+    required this.primarySubCategory,
+    required this.title,
+    required this.category,
+    required this.subCategory,
+    required this.operator,
+    required this.stationId,
+    required this.stationName,
+    this.affectedStationIds = const [],
+    this.affectedStationNames = const [],
+    this.affectedLines = const [],
+    this.totalReports = 0,
+    this.votes = const FeedCardVotesDto(),
+    this.isStationClosed = false,
+    this.isLineBlocked = false,
+    this.downstreamImpact,
+    this.crowdImpact,
+    this.topNote,
+    this.topNotes = const [],
+    this.status = ReportStatus.active,
+    this.updatedAt,
+  });
+
+  factory FeedCardDto.fromJson(Map<String, dynamic> json) {
+    List<String> parseStrings(dynamic value) {
+      if (value is List) {
+        return value.map((e) => e.toString()).toList();
       }
-      return [];
+      return const [];
     }
 
-    return LiveDisruptionFeedDto(
-      globalDisruptions: parseList(json['globalDisruptions']),
-      lineDelays: parseList(json['lineDelays']),
-      crowdStatus: parseList(json['crowdStatus']),
-      reports: parseList(json['reports']),
+    return FeedCardDto(
+      id: json['id'] as String,
+      type: json['type'] as String? ?? 'SINGLE_STATION',
+      primarySubCategory: json['primarySubCategory'] as String? ?? '',
+      title: (json['title'] ?? json['headline'] ?? '') as String,
+      category: ReportCategory.fromString(
+        json['category'] as String? ?? 'DISRUPTION',
+      ),
+      subCategory: json['subCategory'] as String? ?? '',
+      operator: json['operator'] as String? ?? '',
+      stationId: json['stationId'] as String? ?? '',
+      stationName: json['stationName'] as String? ?? '',
+      affectedStationIds: parseStrings(json['affectedStationIds']),
+      affectedStationNames: parseStrings(json['affectedStationNames']),
+      affectedLines: parseStrings(json['affectedLines']),
+      totalReports:
+          ((json['totalReports'] ?? json['reportCount']) as num?)?.toInt() ?? 0,
+      votes: json['votes'] is Map<String, dynamic>
+          ? FeedCardVotesDto.fromJson(json['votes'] as Map<String, dynamic>)
+          : const FeedCardVotesDto(),
+      isStationClosed:
+          (json['isStationClosed'] ?? json['isSkippedOrClosed']) as bool? ??
+              false,
+      isLineBlocked: json['isLineBlocked'] as bool? ?? false,
+      downstreamImpact: json['downstreamImpact'] as String?,
+      crowdImpact: json['crowdImpact'] as String?,
+      topNote: json['topNote'] as String?,
+      topNotes: parseStrings(json['topNotes']),
+      status: json['status'] != null
+          ? ReportStatus.fromString(json['status'] as String)
+          : ReportStatus.active,
+      updatedAt: json['updatedAt'] != null
+          ? DateTime.parse(json['updatedAt'] as String)
+          : null,
     );
   }
 }

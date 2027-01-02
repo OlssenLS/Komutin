@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StationsService } from '../stations/stations.service.js';
+import { TopologyGraphService } from '../stations/topology-graph.service.js';
 import { lockStationLiveStatus } from '../stations/station-live-status.lock.js';
 import {
   REPORT_TTL_MAP,
@@ -165,6 +166,7 @@ export class ReportsService {
     private readonly prisma: PrismaService,
     private readonly stationsService: StationsService,
     private readonly eventMergingService: EventMergingService,
+    private readonly topologyGraphService: TopologyGraphService,
   ) {}
 
   /**
@@ -747,9 +749,9 @@ export class ReportsService {
    */
   async getGlobalFeed(): Promise<MergedFeedCard[]> {
     const now = new Date();
-    const [allStations, liveStatuses, activeCrowdGroups, activeDelayGroups] =
+    const [{ stations: allStations, graph }, liveStatuses, activeCrowdGroups, activeDelayGroups] =
       await Promise.all([
-        this.prisma.station.findMany(),
+        this.topologyGraphService.getSnapshot(),
         this.prisma.stationLiveStatus.findMany({
           include: {
             station: true,
@@ -868,6 +870,7 @@ export class ReportsService {
       allStations,
       effectiveLiveStatuses,
       now,
+      graph,
     );
   }
 

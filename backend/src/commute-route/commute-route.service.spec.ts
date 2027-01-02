@@ -11,6 +11,7 @@ import {
   matchDelayDirection,
 } from './commute-route.service.js';
 import { buildTopologyGraph, TopologyGraph } from '../stations/transit-graph.js';
+import { TopologyGraphService } from '../stations/topology-graph.service.js';
 import { TRANSIT_TRACKS } from '../stations/transit-tracks.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ReportsService } from '../reports/reports.service.js';
@@ -374,6 +375,9 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
     const mockReportsService = {
       getGlobalFeed: vi.fn(),
     };
+    const mockTopologyGraphService = {
+      getGraph: vi.fn(async () => buildTopologyGraph(graphStations)),
+    };
 
     let service: CommuteRouteService;
 
@@ -382,9 +386,13 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
       mockPrisma.station.findMany.mockResolvedValue(graphStations);
       mockPrisma.disruptionReport.groupBy.mockResolvedValue([]);
       mockPrisma.stationLiveStatus.findMany.mockResolvedValue([]);
+      mockTopologyGraphService.getGraph.mockImplementation(async () =>
+        buildTopologyGraph(graphStations),
+      );
       service = new CommuteRouteService(
         mockPrisma as unknown as PrismaService,
         mockReportsService as unknown as ReportsService,
+        mockTopologyGraphService as unknown as TopologyGraphService,
       );
     });
 

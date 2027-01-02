@@ -4,6 +4,8 @@ import { ReportsService } from './reports.service.js';
 import { EventMergingService } from './event-merging.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StationsService } from '../stations/stations.service.js';
+import { TopologyGraphService } from '../stations/topology-graph.service.js';
+import { buildTopologyGraph } from '../stations/transit-graph.js';
 import {
   ReportCategory,
   ReportSubCategory,
@@ -107,12 +109,23 @@ describe('ReportsService', () => {
       },
     };
 
+    const mockTopologyGraphService = {
+      getSnapshot: vi.fn(async () => {
+        const stations = await mockPrismaService.station.findMany();
+        return {
+          stations,
+          graph: buildTopologyGraph(stations),
+        };
+      }),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReportsService,
         EventMergingService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: StationsService, useValue: mockStationsService },
+        { provide: TopologyGraphService, useValue: mockTopologyGraphService },
       ],
     }).compile();
 

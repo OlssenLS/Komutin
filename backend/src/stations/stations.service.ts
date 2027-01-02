@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { lockStationLiveStatus } from './station-live-status.lock.js';
+import { TopologyGraphService } from './topology-graph.service.js';
 import {
   REPORT_TTL_MAP,
   FACILITY_STATE_TTL_MS,
@@ -59,7 +60,10 @@ const VALID_DISRUPTIONS: string[] = [
 
 @Injectable()
 export class StationsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly topologyGraphService: TopologyGraphService,
+  ) {}
 
   /**
    * Calculates the great-circle distance between two coordinates in meters
@@ -163,7 +167,7 @@ export class StationsService {
   }
 
   async create(dto: CreateStationDto): Promise<Station> {
-    return this.prisma.station.create({
+    const station = await this.prisma.station.create({
       data: {
         name: dto.name,
         isTransitHub: dto.isTransitHub ?? false,
@@ -173,6 +177,8 @@ export class StationsService {
         longitude: dto.longitude,
       },
     });
+    this.topologyGraphService.invalidate();
+    return station;
   }
 
   /**

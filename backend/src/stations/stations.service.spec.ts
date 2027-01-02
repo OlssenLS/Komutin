@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { StationsService } from './stations.service.js';
+import { TopologyGraphService } from './topology-graph.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TransportType } from '@prisma/client';
 
@@ -85,10 +86,15 @@ describe('StationsService', () => {
       },
     };
 
+    const mockTopologyGraphService = {
+      invalidate: vi.fn(),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         StationsService,
         { provide: PrismaService, useValue: mockPrismaService },
+        { provide: TopologyGraphService, useValue: mockTopologyGraphService },
       ],
     }).compile();
 

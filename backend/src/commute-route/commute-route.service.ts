@@ -6,10 +6,8 @@ import {
 import { ReportCategory, ReportStatus, ReportSubCategory } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ReportsService, MergedFeedCard } from '../reports/reports.service.js';
-import {
-  TopologyGraph,
-  buildTopologyGraph,
-} from '../stations/transit-graph.js';
+import { TopologyGraph } from '../stations/transit-graph.js';
+import { TopologyGraphService } from '../stations/topology-graph.service.js';
 import {
   TRANSIT_TRACKS,
   getCanonicalTrackLine,
@@ -708,6 +706,7 @@ export class CommuteRouteService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly reportsService: ReportsService,
+    private readonly topologyGraphService: TopologyGraphService,
   ) {}
 
   /**
@@ -720,8 +719,8 @@ export class CommuteRouteService {
     destinationStationId: string,
   ): Promise<ComputedRouteResult> {
     const now = new Date();
-    const [stations, feed, activeDelayGroups, liveStatuses] = await Promise.all([
-      this.prisma.station.findMany(),
+    const [graph, feed, activeDelayGroups, liveStatuses] = await Promise.all([
+      this.topologyGraphService.getGraph(),
       this.reportsService.getGlobalFeed(),
       this.prisma.disruptionReport.groupBy({
         by: ['stationId', 'lineId', 'destinationStationId', 'subCategory'],
@@ -760,7 +759,6 @@ export class CommuteRouteService {
       }
     }
 
-    const graph = buildTopologyGraph(stations);
     const delayStateByStation = new Map<string, Record<string, any>>();
     for (const ls of liveStatuses) {
       delayStateByStation.set(
@@ -839,8 +837,7 @@ export class CommuteRouteService {
       );
     }
 
-    const stations = await this.prisma.station.findMany();
-    const graph = buildTopologyGraph(stations);
+    const graph = await this.topologyGraphService.getGraph();
     const computed = computeRouteFromGraph(
       graph,
       dto.originStationId,
@@ -908,13 +905,11 @@ export class CommuteRouteService {
    */
   async getPersonalizedFeed(userId: string) {
     const now = new Date();
-    const [routes, globalFeed, allStations] = await Promise.all([
+    const [routes, globalFeed, graph] = await Promise.all([
       this.getSavedRoutes(userId),
       this.reportsService.getGlobalFeed(),
-      this.prisma.station.findMany(),
+      this.topologyGraphService.getGraph(),
     ]);
-
-    const graph = buildTopologyGraph(allStations);
 
     // Precompute key stop stations (origin, transfer hubs, destination) per saved route
     const keyStopsByRouteId = new Map<

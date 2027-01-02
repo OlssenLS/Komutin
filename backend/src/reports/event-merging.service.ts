@@ -234,6 +234,7 @@ export class EventMergingService {
     allStations: Station[],
     liveStatuses: (StationLiveStatus & { station?: Station })[],
     now: Date = new Date(),
+    prebuiltGraph?: TopologyGraph,
   ): MergedFeedCard[] {
     const {
       adjacency,
@@ -241,7 +242,7 @@ export class EventMergingService {
       stationByName,
       stationLineIndices,
       sharedSegmentLines,
-    } = this.buildTopologyGraph(allStations);
+    } = prebuiltGraph ?? this.buildTopologyGraph(allStations);
 
     const liveStatusByStationId = new Map<string, StationLiveStatus>();
     for (const ls of liveStatuses) {

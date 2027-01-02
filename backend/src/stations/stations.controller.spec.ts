@@ -15,6 +15,8 @@ describe('StationsController', () => {
     findAll: vi.fn(),
     findOne: vi.fn(),
     create: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
     findReports: vi.fn(),
     getStationStatus: vi.fn(),
     resolveStationIssue: vi.fn(),
@@ -148,6 +150,32 @@ describe('StationsController', () => {
       const result = await controller.create(dto);
       expect(result).toEqual({ id: 's-2', ...dto });
       expect(mockStationsService.create).toHaveBeenCalledWith(dto);
+    });
+  });
+
+  describe('update & remove', () => {
+    it('protects PATCH and DELETE /stations/:id with JwtAuthGuard, RolesGuard, and Role.ADMIN', () => {
+      for (const method of [
+        StationsController.prototype.update,
+        StationsController.prototype.remove,
+      ]) {
+        expect(Reflect.getMetadata(GUARDS_METADATA, method)).toEqual([
+          JwtAuthGuard,
+          RolesGuard,
+        ]);
+        expect(Reflect.getMetadata(ROLES_KEY, method)).toEqual([Role.ADMIN]);
+      }
+    });
+
+    it('delegates update and remove to StationsService', async () => {
+      mockStationsService.update.mockResolvedValue({ id: 's-1', name: 'Updated' });
+      mockStationsService.remove.mockResolvedValue({ success: true, id: 's-1' });
+
+      expect(await controller.update('s-1', { name: 'Updated' })).toEqual({
+        id: 's-1',
+        name: 'Updated',
+      });
+      expect(await controller.remove('s-1')).toEqual({ success: true, id: 's-1' });
     });
   });
 

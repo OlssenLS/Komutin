@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { StationsService } from './stations.service.js';
 import { TopologyGraphService } from './topology-graph.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -236,6 +236,48 @@ describe('StationsService', () => {
           longitude: newStation.longitude,
         },
       });
+    });
+  });
+
+  describe('update & remove', () => {
+    it('rejects empty update payload', async () => {
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+      await expect(service.update('manggarai-1', {})).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('updates station and calls invalidate on topology graph cache', async () => {
+      const invalidateSpy = vi.spyOn(
+        service['topologyGraphService'],
+        'invalidate',
+      );
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+      mockPrismaService.station.update = vi.fn().mockResolvedValue({
+        ...mockStations[0],
+        name: 'Stasiun Manggarai Baru',
+      });
+
+      const updated = await service.update('manggarai-1', {
+        name: 'Stasiun Manggarai Baru',
+      });
+
+      expect(updated.name).toBe('Stasiun Manggarai Baru');
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('deletes station and calls invalidate on topology graph cache', async () => {
+      const invalidateSpy = vi.spyOn(
+        service['topologyGraphService'],
+        'invalidate',
+      );
+      mockPrismaService.station.findUnique.mockResolvedValue(mockStations[0]);
+      mockPrismaService.station.delete = vi.fn().mockResolvedValue(mockStations[0]);
+
+      const result = await service.remove('manggarai-1');
+
+      expect(result).toEqual({ success: true, id: 'manggarai-1' });
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
     });
   });
 

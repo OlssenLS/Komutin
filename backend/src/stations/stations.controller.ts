@@ -1,6 +1,8 @@
 import {
   Controller,
+  Delete,
   Post,
+  Patch,
   Get,
   Body,
   Param,
@@ -12,6 +14,7 @@ import {
 import { StationsService } from './stations.service.js';
 import { NearbyStationsDto } from './dto/nearby-stations.dto.js';
 import { CreateStationDto } from './dto/create-station.dto.js';
+import { UpdateStationDto } from './dto/update-station.dto.js';
 import { ResolveIssueDto } from './dto/resolve-issue.dto.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../auth/guards/roles.guard.js';
@@ -81,5 +84,21 @@ export class StationsController {
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() dto: CreateStationDto) {
     return this.stationsService.create(dto);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  @Patch(':id')
+  @HttpCode(HttpStatus.OK)
+  async update(@Param('id') id: string, @Body() dto: UpdateStationDto) {
+    return this.stationsService.update(id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  @Delete(':id')
+  @HttpCode(HttpStatus.OK)
+  async remove(@Param('id') id: string) {
+    return this.stationsService.remove(id);
   }
 }

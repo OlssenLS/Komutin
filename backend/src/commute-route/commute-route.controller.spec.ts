@@ -9,6 +9,7 @@ describe('CommuteRouteController', () => {
     getPersonalizedFeed: vi.fn(),
     createSavedRoute: vi.fn(),
     getSavedRoutes: vi.fn(),
+    updateSavedRoute: vi.fn(),
     deleteSavedRoute: vi.fn(),
   };
 
@@ -27,6 +28,7 @@ describe('CommuteRouteController', () => {
     mockService.computeLiveRoute.mockResolvedValue({ estimatedMinutes: 11 });
     mockService.createSavedRoute.mockResolvedValue({ id: 'route-1' });
     mockService.getSavedRoutes.mockResolvedValue([{ id: 'route-1' }]);
+    mockService.updateSavedRoute.mockResolvedValue({ id: 'route-1', label: 'Evening' });
     mockService.getPersonalizedFeed.mockResolvedValue({ totalMatchedAlerts: 0 });
     mockService.deleteSavedRoute.mockResolvedValue({ success: true, id: 'route-1' });
 
@@ -44,6 +46,9 @@ describe('CommuteRouteController', () => {
       }),
     ).toEqual({ id: 'route-1' });
     expect(await controller.getSavedRoutes(req)).toEqual([{ id: 'route-1' }]);
+    expect(
+      await controller.updateSavedRoute(req, 'route-1', { label: 'Evening' }),
+    ).toEqual({ id: 'route-1', label: 'Evening' });
     expect(await controller.getPersonalizedFeed(req)).toEqual({
       totalMatchedAlerts: 0,
     });

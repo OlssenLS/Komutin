@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -14,6 +15,7 @@ import {
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { CommuteRouteService } from './commute-route.service.js';
 import { CreateSavedRouteDto } from './dto/create-saved-route.dto.js';
+import { UpdateSavedRouteDto } from './dto/update-saved-route.dto.js';
 import { ComputeRouteQueryDto } from './dto/compute-route.dto.js';
 
 interface AuthenticatedRequest {
@@ -59,6 +61,17 @@ export class CommuteRouteController {
   @HttpCode(HttpStatus.OK)
   async getSavedRoutes(@Req() req: AuthenticatedRequest) {
     return this.commuteRouteService.getSavedRoutes(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch(':id')
+  @HttpCode(HttpStatus.OK)
+  async updateSavedRoute(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: UpdateSavedRouteDto,
+  ) {
+    return this.commuteRouteService.updateSavedRoute(req.user.id, id, dto);
   }
 
   @UseGuards(JwtAuthGuard)

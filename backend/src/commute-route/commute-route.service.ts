@@ -14,6 +14,7 @@ import {
 } from '../stations/transit-tracks.js';
 import { isFacilityActive } from '../stations/station-live-status.utils.js';
 import { CreateSavedRouteDto } from './dto/create-saved-route.dto.js';
+import { UpdateSavedRouteDto } from './dto/update-saved-route.dto.js';
 
 export const DEFAULT_HOP_MINUTES = 3;
 export const SAME_NODE_TRANSFER_PENALTY = 5;
@@ -872,6 +873,70 @@ export class CommuteRouteService {
         destinationStation: { select: { id: true, name: true, lineNames: true } },
       },
       orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  /**
+   * PATCH /routes/:id
+   * Updates a saved route's label and/or endpoints (recomputing path only when endpoints change).
+   */
+  async updateSavedRoute(
+    userId: string,
+    routeId: string,
+    dto: UpdateSavedRouteDto,
+  ) {
+    const existing = await this.prisma.savedRoute.findFirst({
+      where: { id: routeId, userId },
+    });
+
+    if (!existing) {
+      throw new NotFoundException(`Saved route with ID "${routeId}" was not found`);
+    }
+
+    const hasLabel = dto.label !== undefined;
+    const hasOrigin = dto.originStationId !== undefined;
+    const hasDest = dto.destinationStationId !== undefined;
+
+    if (!hasLabel && !hasOrigin && !hasDest) {
+      throw new BadRequestException(
+        'Provide at least one field to update (label, originStationId, or destinationStationId).',
+      );
+    }
+
+    const nextOriginId = dto.originStationId ?? existing.originStationId;
+    const nextDestId = dto.destinationStationId ?? existing.destinationStationId;
+    if (nextOriginId === nextDestId) {
+      throw new BadRequestException(
+        'originStationId and destinationStationId must be different stations.',
+      );
+    }
+
+    const endpointsChanged =
+      nextOriginId !== existing.originStationId ||
+      nextDestId !== existing.destinationStationId;
+
+    const data: Record<string, any> = {};
+    if (hasLabel) {
+      data.label = dto.label ? dto.label.trim() || null : null;
+    }
+
+    if (endpointsChanged) {
+      const graph = await this.topologyGraphService.getGraph();
+      const computed = computeRouteFromGraph(graph, nextOriginId, nextDestId);
+      data.originStationId = nextOriginId;
+      data.destinationStationId = nextDestId;
+      data.computedStationIds = computed.computedStationIds;
+      data.computedLineIds = computed.computedLineIds;
+      data.estimatedMinutes = computed.estimatedMinutes;
+    }
+
+    return this.prisma.savedRoute.update({
+      where: { id: routeId },
+      data,
+      include: {
+        originStation: { select: { id: true, name: true, lineNames: true } },
+        destinationStation: { select: { id: true, name: true, lineNames: true } },
+      },
     });
   }
 

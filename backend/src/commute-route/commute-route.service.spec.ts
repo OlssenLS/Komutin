@@ -369,6 +369,7 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
         create: vi.fn(),
         findMany: vi.fn(),
         findFirst: vi.fn(),
+        update: vi.fn(),
         delete: vi.fn(),
       },
     };
@@ -427,6 +428,74 @@ describe('CommuteRouteService & Dijkstra Pathfinder', () => {
       await expect(service.deleteSavedRoute('user-1', 'route-x')).rejects.toThrow(
         NotFoundException,
       );
+    });
+
+    it('updates saved route label without recomputing path', async () => {
+      mockPrisma.savedRoute.findFirst.mockResolvedValueOnce({
+        id: 'route-1',
+        userId: 'user-1',
+        originStationId: 'cikini',
+        destinationStationId: 'sudirman',
+        label: 'Old',
+      });
+      mockPrisma.savedRoute.update.mockImplementation(async ({ data }: any) => ({
+        id: 'route-1',
+        ...data,
+      }));
+
+      const updated = await service.updateSavedRoute('user-1', 'route-1', {
+        label: '  New Label  ',
+      });
+
+      expect(updated.label).toBe('New Label');
+      expect(mockTopologyGraphService.getGraph).not.toHaveBeenCalled();
+    });
+
+    it('recomputes route when updateSavedRoute changes endpoints', async () => {
+      mockPrisma.savedRoute.findFirst.mockResolvedValueOnce({
+        id: 'route-1',
+        userId: 'user-1',
+        originStationId: 'cikini',
+        destinationStationId: 'sudirman',
+        label: 'Work',
+      });
+      mockPrisma.savedRoute.update.mockImplementation(async ({ data }: any) => ({
+        id: 'route-1',
+        ...data,
+      }));
+
+      const updated = await service.updateSavedRoute('user-1', 'route-1', {
+        destinationStationId: 'tebet',
+      });
+
+      expect(mockTopologyGraphService.getGraph).toHaveBeenCalledTimes(1);
+      expect(updated.computedStationIds).toEqual(['cikini', 'manggarai', 'tebet']);
+      expect(updated.computedLineIds).toEqual(['Bogor Line']);
+      expect(updated.estimatedMinutes).toBe(8);
+    });
+
+    it('rejects empty updateSavedRoute and identical origin/destination', async () => {
+      mockPrisma.savedRoute.findFirst.mockResolvedValueOnce({
+        id: 'route-1',
+        userId: 'user-1',
+        originStationId: 'cikini',
+        destinationStationId: 'sudirman',
+      });
+      await expect(
+        service.updateSavedRoute('user-1', 'route-1', {}),
+      ).rejects.toThrow(BadRequestException);
+
+      mockPrisma.savedRoute.findFirst.mockResolvedValueOnce({
+        id: 'route-1',
+        userId: 'user-1',
+        originStationId: 'cikini',
+        destinationStationId: 'sudirman',
+      });
+      await expect(
+        service.updateSavedRoute('user-1', 'route-1', {
+          destinationStationId: 'cikini',
+        }),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('matches Personalized Feed alerts strictly against computedStationIds', async () => {

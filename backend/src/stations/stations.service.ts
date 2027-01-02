@@ -15,6 +15,7 @@ import {
 } from './station-live-status.utils.js';
 import { NearbyStationsDto } from './dto/nearby-stations.dto.js';
 import { CreateStationDto } from './dto/create-station.dto.js';
+import { UpdateStationDto } from './dto/update-station.dto.js';
 import { ResolveIssueDto } from './dto/resolve-issue.dto.js';
 import {
   Station,
@@ -179,6 +180,36 @@ export class StationsService {
     });
     this.topologyGraphService.invalidate();
     return station;
+  }
+
+  async update(id: string, dto: UpdateStationDto): Promise<Station> {
+    await this.findOne(id);
+
+    const data: Record<string, any> = {};
+    if (dto.name !== undefined) data.name = dto.name;
+    if (dto.isTransitHub !== undefined) data.isTransitHub = dto.isTransitHub;
+    if (dto.supportedTypes !== undefined) data.supportedTypes = dto.supportedTypes;
+    if (dto.lineNames !== undefined) data.lineNames = dto.lineNames;
+    if (dto.latitude !== undefined) data.latitude = dto.latitude;
+    if (dto.longitude !== undefined) data.longitude = dto.longitude;
+
+    if (Object.keys(data).length === 0) {
+      throw new BadRequestException('Provide at least one station field to update.');
+    }
+
+    const updated = await this.prisma.station.update({
+      where: { id },
+      data,
+    });
+    this.topologyGraphService.invalidate();
+    return updated;
+  }
+
+  async remove(id: string): Promise<{ success: true; id: string }> {
+    await this.findOne(id);
+    await this.prisma.station.delete({ where: { id } });
+    this.topologyGraphService.invalidate();
+    return { success: true, id };
   }
 
   /**

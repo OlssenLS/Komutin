@@ -14,6 +14,7 @@ import {
   TRANSIT_TRACKS,
   getCanonicalTrackLine,
 } from '../stations/transit-tracks.js';
+import { isFacilityActive } from '../stations/station-live-status.utils.js';
 import { CreateSavedRouteDto } from './dto/create-saved-route.dto.js';
 
 export const DEFAULT_HOP_MINUTES = 3;
@@ -22,7 +23,6 @@ export const CROSS_OPERATOR_TRANSFER_PENALTY = 5;
 export const WALK_SPEED_METERS_PER_MIN = 80;
 export const CLOSED_STATION_PENALTY = 1000;
 export const LINE_BLOCKED_PENALTY = 120;
-const FACILITY_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day state expiry
 
 export type RouteStopRole = 'ORIGIN' | 'TRANSFER' | 'DESTINATION';
 
@@ -66,20 +66,6 @@ export interface PersonalizedFacilityAdvisory extends RouteFacilityAdvisory {
   stopRoles: RouteStopRole[];
   matchedRouteIds: string[];
   matchedRouteLabels: string[];
-}
-
-function isFacilityEntryActive(entry: any, now: Date): boolean {
-  if (!entry || typeof entry !== 'object') return false;
-  if (entry.expiresAt) {
-    return new Date(entry.expiresAt) > now;
-  }
-  if (entry.lastReportedAt) {
-    return (
-      now.getTime() - new Date(entry.lastReportedAt).getTime() <=
-      FACILITY_STATE_TTL_MS
-    );
-  }
-  return false;
 }
 
 function computeRouteKeyStops(
@@ -1145,7 +1131,7 @@ export class CommuteRouteService {
         const rawFacilities =
           liveStatusByStationId.get(stop.stationId)?.facilityState || {};
         for (const [subCategory, val] of Object.entries(rawFacilities)) {
-          if (!isFacilityEntryActive(val, now)) continue;
+          if (!isFacilityActive(val, now)) continue;
           if (val?.status !== 'BROKEN') continue;
 
           const topNotes = Array.isArray(val.topNotes)

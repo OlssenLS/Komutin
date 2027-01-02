@@ -12,9 +12,10 @@ import {
   calculateHaversineMeters,
   getStationOperator,
 } from '../stations/transit-graph.js';
+import { deduplicateNotes } from '../stations/station-live-status.utils.js';
 
 export type { GraphEdge, TopologyGraph };
-export { calculateHaversineMeters, getStationOperator };
+export { calculateHaversineMeters, deduplicateNotes, getStationOperator };
 
 export type FeedCardType =
   | 'SINGLE_STATION'
@@ -105,21 +106,6 @@ const RAIL_FAULT_SUBTYPES = new Set([
 
 export function getCauseLabel(subCategory: string): string {
   return CAUSE_LABELS[subCategory] || subCategory.replace(/_/g, ' ');
-}
-
-export function deduplicateNotes(notes: (string | null | undefined)[]): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const n of notes) {
-    if (!n || !n.trim()) continue;
-    const clean = n.trim();
-    const lower = clean.toLowerCase();
-    if (!seen.has(lower)) {
-      seen.add(lower);
-      result.push(clean);
-    }
-  }
-  return result.slice(0, 3);
 }
 
 export interface ComputedDisruptionMeta {

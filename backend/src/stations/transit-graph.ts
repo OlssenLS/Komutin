@@ -1,6 +1,9 @@
 import { Logger } from '@nestjs/common';
 import { Station, TransportType } from '@prisma/client';
 import { TRANSIT_TRACKS, getCanonicalTrackLine } from './transit-tracks.js';
+import { calculateHaversineDistanceMeters as calculateHaversineMeters } from './station-live-status.utils.js';
+
+export { calculateHaversineMeters };
 
 const logger = new Logger('TransitGraph');
 
@@ -41,25 +44,6 @@ export function getStationOperator(station: Station): string {
   const primary = types.find((t) => t !== TransportType.TRANSIT);
   if (primary) return primary;
   return types[0] ?? 'UNKNOWN';
-}
-
-export function calculateHaversineMeters(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number,
-): number {
-  const R = 6371000;
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const rLat1 = toRad(lat1);
-  const rLat2 = toRad(lat2);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(rLat1) * Math.cos(rLat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c * 10) / 10;
 }
 
 /**

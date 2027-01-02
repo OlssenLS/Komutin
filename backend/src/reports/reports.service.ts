@@ -9,9 +9,12 @@ import { lockStationLiveStatus } from '../stations/station-live-status.lock.js';
 import {
   REPORT_TTL_MAP,
   FACILITY_STATE_TTL_MS,
+  addTopNote,
   isFacilityActive,
   pruneExpiredStateEntries,
 } from '../stations/station-live-status.utils.js';
+
+export { addTopNote };
 import { EventMergingService, MergedFeedCard, FeedCardType } from './event-merging.service.js';
 import {
   CreateReportDto,
@@ -114,22 +117,6 @@ function getCrowdBucket(
     default:
       return 'medium';
   }
-}
-
-export function addTopNote(
-  existingNotes: string[] | undefined,
-  newNote: string | null | undefined,
-): string[] {
-  const current = Array.isArray(existingNotes) ? existingNotes : [];
-  if (!newNote || !newNote.trim()) {
-    return current;
-  }
-  const cleanNote = newNote.trim();
-  // Deduplicate case-insensitively
-  const filtered = current.filter(
-    (n) => n.trim().toLowerCase() !== cleanNote.toLowerCase(),
-  );
-  return [cleanNote, ...filtered].slice(0, 3);
 }
 
 export function formatSubCategoryHeadline(

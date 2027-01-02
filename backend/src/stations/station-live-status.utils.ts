@@ -88,3 +88,37 @@ export function pruneExpiredStateEntries(
     }
   }
 }
+
+/**
+ * Deduplicates non-empty note strings case-insensitively, preserving order, capped at 3.
+ */
+export function deduplicateNotes(
+  notes: (string | null | undefined)[],
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const n of notes) {
+    if (!n || !n.trim()) continue;
+    const clean = n.trim();
+    const lower = clean.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      result.push(clean);
+    }
+  }
+  return result.slice(0, 3);
+}
+
+/**
+ * Prepends a new note to an existing topNotes list, deduplicated case-insensitively and capped at 3.
+ */
+export function addTopNote(
+  existingNotes: string[] | undefined,
+  newNote: string | null | undefined,
+): string[] {
+  const current = Array.isArray(existingNotes) ? existingNotes : [];
+  if (!newNote || !newNote.trim()) {
+    return current;
+  }
+  return deduplicateNotes([newNote, ...current]);
+}
